@@ -1,0 +1,684 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Turker\LaravelApiSpecs\Discovery;
+
+use Illuminate\Contracts\Routing\Registrar;
+use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Http\Resources\Json\ResourceCollection;
+use ReflectionClass;
+use ReflectionMethod;
+use stdClass;
+use Throwable;
+use Turker\LaravelApiSpecs\AST\ResourceParser;
+use Turker\LaravelApiSpecs\Attributes\QueryParameter;
+use Turker\LaravelApiSpecs\Attributes\Response as ResponseAttribute;
+use Turker\LaravelApiSpecs\Report\DiscoveryReport;
+
+class DiscoveryEngine
+{
+    private DiscoveryReport $report;
+    private RouteDiscovery $routeDiscovery;
+    private FormRequestDiscovery $formRequestDiscovery;
+    private ModelDiscovery $modelDiscovery;
+    private MiddlewareDiscovery $middlewareDiscovery;
+    private EventDiscovery $eventDiscovery;
+    private ResourceParser $resourceParser;
+    private ClassFileScanner $scanner;
+    private bool $autoDiscoveryEnabled;
+
+    /** @var array<string, mixed>|null */
+    private ?array $scanConfig;
+
+    /**
+     * @param array<string, mixed>|null $scanConfig
+     */
+    public function __construct(
+        Registrar $router,
+        ?bool $autoDiscoveryEnabled = null,
+        ?array $scanConfig = null,
+        ?DiscoveryReport $report = null,
+        ?RouteDiscovery $routeDiscovery = null,
+        ?FormRequestDiscovery $formRequestDiscovery = null,
+        ?ModelDiscovery $modelDiscovery = null,
+        ?MiddlewareDiscovery $middlewareDiscovery = null,
+        ?EventDiscovery $eventDiscovery = null,
+        ?ResourceParser $resourceParser = null,
+        ?ClassFileScanner $scanner = null,
+    ) {
+        $this->autoDiscoveryEnabled = $autoDiscoveryEnabled ?? $this->resolveAutoDiscoveryEnabled();
+        $this->scanConfig = $scanConfig;
+        $this->scanner = $scanner ?? new ClassFileScanner();
+        $this->report = $report ?? new DiscoveryReport();
+        $this->routeDiscovery = $routeDiscovery ?? new RouteDiscovery(
+            $router,
+            $this->report,
+            autoDiscoveryEnabled: $this->autoDiscoveryEnabled,
+        );
+        $this->formRequestDiscovery = $formRequestDiscovery ?? new FormRequestDiscovery($this->report);
+        $this->modelDiscovery = $modelDiscovery ?? new ModelDiscovery($this->report, $this->scanner);
+        $this->middlewareDiscovery = $middlewareDiscovery ?? new MiddlewareDiscovery();
+        $this->eventDiscovery = $eventDiscovery ?? new EventDiscovery($this->report, $this->scanner);
+        $this->resourceParser = $resourceParser ?? new ResourceParser();
+    }
+
+    public function getReport(): DiscoveryReport
+    {
+        return $this->report;
+    }
+
+    /**
+     * @return array{
+     *     paths: array<string, array<string, array<string, mixed>>>,
+     *     components: array<string, array<string, mixed>>
+     * }
+     */
+    public function discoverOpenApi(): array
+    {
+        $routes = $this->routeDiscovery->discover();
+        $paths = $this->buildPaths($routes);
+        $components = $this->buildComponents($routes);
+
+        $securitySchemes = $this->middlewareDiscovery->getSecuritySchemes();
+        if ($securitySchemes !== []) {
+            $components['securitySchemes'] = $securitySchemes;
+        }
+
+        return [
+            'paths' => $paths,
+            'components' => $components,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     channels: array<string, array<string, mixed>>,
+     *     operations: array<string, array<string, mixed>>
+     * }
+     */
+    public function discoverAsyncApi(): array
+    {
+        $scanDirs = $this->getScanConfig();
+
+        $eventsDirs = $this->normalizeDirectories($scanDirs['events'] ?? [$this->defaultAppPath('Events')]);
+        $observersDirs = $this->normalizeDirectories(
+            $scanDirs['observers'] ?? [$this->defaultAppPath('Observers')]
+        );
+
+        $channels = $this->eventDiscovery->discover(
+            array_merge($eventsDirs, $observersDirs),
+            $this->autoDiscoveryEnabled,
+        );
+
+        $operations = [];
+        foreach ($channels as $channelId => $channel) {
+            $messages = is_array($channel['messages'] ?? null) ? $channel['messages'] : [];
+            $hasMultipleMessages = count($messages) > 1;
+            $action = is_string($channel['action'] ?? null) ? $channel['action'] : 'receive';
+
+            foreach ($messages as $messageId => $message) {
+                $operationKey = $this->resolveAsyncOperationKey(
+                    $channelId,
+                    (string) $messageId,
+                    $hasMultipleMessages,
+                    $operations,
+                );
+                $summary = is_array($message) ? ($message['summary'] ?? null) : null;
+
+                $operations[$operationKey] = [
+                    'action' => $action,
+                    'channel' => ['$ref' => '#/channels/' . $channelId],
+                    'summary' => $summary,
+                    'messages' => [['$ref' => '#/channels/' . $channelId . '/messages/' . $messageId]],
+                ];
+            }
+        }
+
+        return [
+            'channels' => $channels,
+            'operations' => $operations,
+        ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $routes
+     * @return array<string, array<string, array<string, mixed>>>
+     */
+    private function buildPaths(array $routes): array
+    {
+        $paths = [];
+        /** @var array<string, true> $usedOperationIds */
+        $usedOperationIds = [];
+
+        foreach ($routes as $routeInfo) {
+            $uri = is_string($routeInfo['uri'] ?? null) ? $routeInfo['uri'] : '/';
+            $methods = is_array($routeInfo['methods'] ?? null) ? $routeInfo['methods'] : [];
+            $hasMultipleMethods = count($methods) > 1;
+
+            foreach ($methods as $method) {
+                if (!is_string($method) || $method === '') {
+                    continue;
+                }
+
+                $baseOperationId = is_string($routeInfo['operation_id'] ?? null)
+                    ? $routeInfo['operation_id']
+                    : null;
+                $operationId = $this->resolveOperationId(
+                    $baseOperationId,
+                    $method,
+                    $hasMultipleMethods,
+                    $usedOperationIds,
+                );
+
+                $operation = $this->buildOperation($routeInfo, $method, $operationId);
+                $paths[$uri][strtolower($method)] = $operation;
+            }
+        }
+
+        return $paths;
+    }
+
+    /**
+     * @param array<string, true> $usedOperationIds
+     */
+    private function resolveOperationId(
+        ?string $baseOperationId,
+        string $method,
+        bool $hasMultipleMethods,
+        array &$usedOperationIds,
+    ): ?string {
+        if ($baseOperationId === null || $baseOperationId === '') {
+            return null;
+        }
+
+        $candidate = $hasMultipleMethods
+            ? $baseOperationId . '.' . strtolower($method)
+            : $baseOperationId;
+
+        if (!isset($usedOperationIds[$candidate])) {
+            $usedOperationIds[$candidate] = true;
+
+            return $candidate;
+        }
+
+        $suffix = 2;
+        while (isset($usedOperationIds[$candidate . '.' . $suffix])) {
+            $suffix++;
+        }
+
+        $unique = $candidate . '.' . $suffix;
+        $usedOperationIds[$unique] = true;
+
+        return $unique;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $operations
+     */
+    private function resolveAsyncOperationKey(
+        string $channelId,
+        string $messageId,
+        bool $hasMultipleMessages,
+        array $operations,
+    ): string {
+        $baseKey = $hasMultipleMessages
+            ? 'on' . ucfirst($channelId) . ucfirst($messageId)
+            : 'on' . ucfirst($channelId);
+
+        if (!isset($operations[$baseKey])) {
+            return $baseKey;
+        }
+
+        $suffix = 2;
+        while (isset($operations[$baseKey . $suffix])) {
+            $suffix++;
+        }
+
+        return $baseKey . $suffix;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return array<string, mixed>
+     */
+    private function buildOperation(array $routeInfo, string $method, ?string $operationId): array
+    {
+        $operation = [
+            'operationId' => $operationId,
+            'tags' => is_array($routeInfo['tags'] ?? null) ? $routeInfo['tags'] : [],
+        ];
+
+        if (!empty($routeInfo['summary'])) {
+            $operation['summary'] = $routeInfo['summary'];
+        }
+        if (!empty($routeInfo['description'])) {
+            $operation['description'] = $routeInfo['description'];
+        }
+        if (!empty($routeInfo['deprecated'])) {
+            $operation['deprecated'] = true;
+        }
+
+        $routeParams = is_array($routeInfo['parameters'] ?? null) ? $routeInfo['parameters'] : [];
+        $queryParams = $this->extractQueryParams($routeInfo);
+        $allParams = array_merge($routeParams, $queryParams);
+
+        if ($allParams !== []) {
+            $operation['parameters'] = $allParams;
+        }
+
+        $formRequest = is_string($routeInfo['form_request'] ?? null) ? $routeInfo['form_request'] : null;
+        $isBodyMethod = in_array($method, ['POST', 'PUT', 'PATCH'], true);
+
+        if ($this->autoDiscoveryEnabled && $isBodyMethod && $formRequest !== null && $formRequest !== '') {
+            $schema = $this->formRequestDiscovery->discover($formRequest);
+            if ($schema !== null) {
+                $operation['requestBody'] = [
+                    'required' => true,
+                    'content' => [
+                        'application/json' => [
+                            'schema' => $schema,
+                        ],
+                    ],
+                ];
+            }
+        } elseif ($this->autoDiscoveryEnabled && $isBodyMethod && ($formRequest === null || $formRequest === '')) {
+            $uri = is_string($routeInfo['uri'] ?? null) ? $routeInfo['uri'] : '';
+            $controller = is_string($routeInfo['controller'] ?? null) ? $routeInfo['controller'] : '';
+            $actionMethod = is_string($routeInfo['method'] ?? null) ? $routeInfo['method'] : '';
+            $this->report->addWarning(
+                'request_body',
+                "No FormRequest for $method $uri ($controller::$actionMethod)",
+            );
+        }
+
+        $operation['responses'] = $this->buildResponses($routeInfo, $method);
+
+        $middleware = is_array($routeInfo['middleware'] ?? null) ? $routeInfo['middleware'] : [];
+        $security = $this->autoDiscoveryEnabled
+            ? $this->middlewareDiscovery->discoverSecurity($middleware)
+            : [];
+        if ($security !== []) {
+            $operation['security'] = $security;
+        }
+
+        return array_filter($operation, static fn (mixed $v): bool => $v !== null && $v !== []);
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return array<int|string, array<string, mixed>>
+     */
+    private function buildResponses(array $routeInfo, string $method): array
+    {
+        $explicitResponses = $this->getExplicitResponses($routeInfo);
+        if ($explicitResponses !== []) {
+            return $explicitResponses;
+        }
+
+        $crudSemantics = is_array($routeInfo['crud_semantics'] ?? null) ? $routeInfo['crud_semantics'] : [];
+        $rawStatus = $crudSemantics['success_status'] ?? 200;
+        $successStatus = is_int($rawStatus) ? $rawStatus : 200;
+
+        if ($successStatus === 204) {
+            return ['204' => ['description' => 'No content']];
+        }
+
+        $returnType = is_string($routeInfo['return_type'] ?? null) ? $routeInfo['return_type'] : null;
+        $statusKey = (string) $successStatus;
+        $responses = [];
+
+        if ($returnType !== null && is_subclass_of($returnType, ResourceCollection::class)) {
+            $resourceSchema = $this->parseResourceReturnType($returnType);
+            $responses[$statusKey] = [
+                'description' => 'Success',
+                'content' => [
+                    'application/json' => [
+                        'schema' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'data' => [
+                                    'type' => 'array',
+                                    'items' => $resourceSchema ?? new stdClass(),
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        } elseif ($returnType !== null && is_subclass_of($returnType, JsonResource::class)) {
+            $resourceSchema = $this->parseResourceReturnType($returnType);
+            $responses[$statusKey] = [
+                'description' => 'Success',
+                'content' => [
+                    'application/json' => [
+                        'schema' => $resourceSchema ?? new stdClass(),
+                    ],
+                ],
+            ];
+        } else {
+            $responses[$statusKey] = ['description' => 'Success'];
+            if ($this->autoDiscoveryEnabled) {
+                $uri = is_string($routeInfo['uri'] ?? null) ? $routeInfo['uri'] : '';
+                $controller = is_string($routeInfo['controller'] ?? null) ? $routeInfo['controller'] : '';
+                $actionMethod = is_string($routeInfo['method'] ?? null) ? $routeInfo['method'] : '';
+                $this->report->addWarning(
+                    'response',
+                    "No JsonResource return type for $method $uri ($controller::$actionMethod)",
+                );
+            }
+        }
+
+        return $responses;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function parseResourceReturnType(string $resourceClass): ?array
+    {
+        $parsed = $this->resourceParser->parse($resourceClass);
+        if ($parsed !== null) {
+            return $parsed;
+        }
+
+        $reflection = $this->reflectClassIfExists($resourceClass);
+        if ($reflection === null) {
+            return null;
+        }
+
+        if ($reflection->hasProperty('wrap')) {
+            $wrap = $reflection->getStaticPropertyValue('wrap');
+            if (is_string($wrap) && $wrap !== '') {
+                return [
+                    'type' => 'object',
+                    'properties' => [
+                        $wrap => new stdClass(),
+                    ],
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return list<array<string, mixed>>
+     */
+    private function extractQueryParams(array $routeInfo): array
+    {
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return [];
+        }
+
+        $params = [];
+        foreach ($reflection->getAttributes(QueryParameter::class) as $attr) {
+            $params[] = $attr->newInstance()->toParameter();
+        }
+
+        return $params;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return array<int|string, array<string, mixed>>
+     */
+    private function getExplicitResponses(array $routeInfo): array
+    {
+        $responseAttributes = $this->getResponseAttributes($routeInfo);
+        if ($responseAttributes === []) {
+            return [];
+        }
+
+        $responses = [];
+        foreach ($responseAttributes as $instance) {
+            $response = [
+                'description' => $instance->description !== null && $instance->description !== ''
+                    ? $instance->description
+                    : 'Success',
+            ];
+
+            if ($instance->schemaOverride !== null) {
+                $response['content'] = [
+                    'application/json' => ['schema' => $instance->schemaOverride],
+                ];
+            } elseif ($instance->resource !== null && $instance->resource !== '') {
+                $schema = $this->parseResourceReturnType($instance->resource);
+                if ($schema !== null) {
+                    $response['content'] = [
+                        'application/json' => ['schema' => $schema],
+                    ];
+                }
+            } elseif ($instance->schema !== null && $instance->schema !== '') {
+                $response['content'] = [
+                    'application/json' => ['schema' => ['$ref' => '#/components/schemas/' . $instance->schema]],
+                ];
+            }
+
+            $responses[(string) $instance->status] = $response;
+        }
+
+        return $responses;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return list<ResponseAttribute>
+     */
+    private function getResponseAttributes(array $routeInfo): array
+    {
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return [];
+        }
+
+        $instances = [];
+        foreach ($reflection->getAttributes(ResponseAttribute::class) as $attr) {
+            $instances[] = $attr->newInstance();
+        }
+
+        return $instances;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     */
+    private function reflectControllerMethod(array $routeInfo): ?ReflectionMethod
+    {
+        $controller = $routeInfo['controller'] ?? null;
+        $method = $routeInfo['method'] ?? null;
+
+        if (
+            !is_string($controller)
+            || !is_string($method)
+            || !class_exists($controller)
+            || !method_exists($controller, $method)
+        ) {
+            return null;
+        }
+
+        return new ReflectionMethod($controller, $method);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $routes
+     * @return array<string, array<string, mixed>>
+     */
+    private function buildComponents(array $routes): array
+    {
+        $components = [];
+        /** @var array<string, array<string, mixed>> $schemas */
+        $schemas = [];
+
+        if ($this->autoDiscoveryEnabled) {
+            $scanConfig = $this->getScanConfig();
+            $scanDirs = $this->normalizeDirectories($scanConfig['models'] ?? [$this->defaultAppPath('Models')]);
+            $modelSchemas = $this->modelDiscovery->discoverAll($scanDirs);
+            foreach ($modelSchemas as $name => $schema) {
+                $schemas[$name] = $schema;
+            }
+
+            foreach ($this->scanResources() as $resourceClass) {
+                $this->addResourceSchema($schemas, $resourceClass);
+            }
+        }
+
+        foreach ($routes as $routeInfo) {
+            $returnType = $routeInfo['return_type'] ?? null;
+            if (is_string($returnType) && class_exists($returnType)) {
+                $this->addResourceSchema($schemas, $returnType);
+            }
+
+            foreach ($this->getResponseAttributes($routeInfo) as $responseAttr) {
+                if (
+                    $responseAttr->resource !== null
+                    && $responseAttr->resource !== ''
+                    && class_exists($responseAttr->resource)
+                ) {
+                    $this->addResourceSchema($schemas, $responseAttr->resource);
+                }
+            }
+        }
+
+        if ($schemas !== []) {
+            $components['schemas'] = $schemas;
+        }
+
+        return $components;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $schemas
+     */
+    private function addResourceSchema(array &$schemas, string $resourceClass): void
+    {
+        $reflection = $this->reflectClassIfExists($resourceClass);
+        if ($reflection === null) {
+            return;
+        }
+
+        // ResourceCollection wrappers are inlined per-endpoint, not registered as standalone component schemas.
+        if (!$reflection->isSubclassOf(JsonResource::class) || $reflection->isSubclassOf(ResourceCollection::class)) {
+            return;
+        }
+
+        $shortName = $reflection->getShortName();
+        if (isset($schemas[$shortName])) {
+            return;
+        }
+
+        $parsed = $this->resourceParser->parse($resourceClass);
+        if ($parsed !== null) {
+            $schemas[$shortName] = $parsed;
+        }
+    }
+
+    /**
+     * @return list<class-string>
+     */
+    private function scanResources(): array
+    {
+        $scanConfig = $this->getScanConfig();
+        $directories = $this->normalizeDirectories($scanConfig['resources'] ?? []);
+        $resources = [];
+
+        foreach ($directories as $directory) {
+            foreach ($this->scanner->phpFiles($directory) as $file) {
+                $className = $this->scanner->classFromFile($file);
+                if ($className !== null) {
+                    $resources[] = $className;
+                }
+            }
+        }
+
+        return array_values(array_unique($resources));
+    }
+
+    /**
+     * @return ReflectionClass<object>|null
+     */
+    protected function reflectClassIfExists(string $className): ?ReflectionClass
+    {
+        if (!class_exists($className)) {
+            return null;
+        }
+
+        return new ReflectionClass($className);
+    }
+
+    private function resolveAutoDiscoveryEnabled(): bool
+    {
+        try {
+            if (app()->bound('config')) {
+                return (bool) config('api-spec.auto_discovery', true);
+            }
+        } catch (Throwable) {
+            return true;
+        }
+
+        return true;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function getScanConfig(): array
+    {
+        if ($this->scanConfig !== null) {
+            return $this->scanConfig;
+        }
+
+        try {
+            if (!app()->bound('config')) {
+                return [];
+            }
+
+            $scan = config('api-spec.scan', []);
+        } catch (Throwable) {
+            return [];
+        }
+
+        if (!is_array($scan)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($scan as $key => $value) {
+            if (is_string($key)) {
+                $normalized[$key] = $value;
+            }
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function normalizeDirectories(mixed $directories): array
+    {
+        if (!is_array($directories)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($directories as $directory) {
+            if (is_string($directory) && $directory !== '') {
+                $normalized[] = $directory;
+            }
+        }
+
+        return $normalized;
+    }
+
+    private function defaultAppPath(string $path): string
+    {
+        try {
+            return app_path($path);
+        } catch (Throwable) {
+            return $path;
+        }
+    }
+}

@@ -1,0 +1,23 @@
+* text=auto eol=lf
+
+*.php text diff=php
+*.json text diff=json
+*.xml text diff=xml
+*.yaml text diff=yaml
+*.yml text diff=yaml
+*.md text diff=markdown
+
+/tests export-ignore
+/test-projects export-ignore
+/docs export-ignore
+/coverage export-ignore
+/scripts export-ignore
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/phpunit.xml.dist export-ignore
+/phpstan.neon.dist export-ignore
+/phpcs.xml.dist export-ignore
+/testbench.yaml export-ignore
+/CHANGELOG.md export-ignore
+/LICENSE.md export-ignore

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="Laravel API Specs">
+    <description>PSR-12 coding standard for turker/laravel-api-specs.</description>
+
+    <file>src</file>
+    <file>config</file>
+    <file>tests</file>
+
+    <arg name="basepath" value="."/>
+    <arg name="colors"/>
+    <arg name="parallel" value="75"/>
+    <arg value="p"/>
+
+    <rule ref="PSR12"/>
+</ruleset>

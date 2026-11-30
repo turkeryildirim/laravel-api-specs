@@ -1,0 +1,126 @@
+name: Release SemVer
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, Generate Changelog & Publish SemVer Release
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Run verification checks
+        run: |
+          composer validate --strict
+          composer phpcs
+          composer phpstan
+          composer test -- --no-coverage
+
+      - name: Calculate SemVer and update CHANGELOG.md
+        id: release
+        run: |
+          php -r '
+          exec("git tag -l \"v*\" --sort=-v:refname", $tags);
+          $lastTag = trim($tags[0] ?? "");
+          $range = $lastTag !== "" ? escapeshellarg($lastTag . "..HEAD") : "HEAD";
+          exec("git log {$range} --pretty=format:\"%s\" 2>/dev/null", $subjects);
+          exec("git log {$range} --pretty=format:\"%s%n%b\" 2>/dev/null", $full);
+
+          $bump = "patch";
+          foreach ($full as $line) {
+              if (preg_match("/^[a-z]+(\([^)]+\))?!:/i", trim($line)) || preg_match("/BREAKING CHANGE:/i", $line)) {
+                  $bump = "major";
+                  break;
+              }
+              if (preg_match("/^feat(\([^)]+\))?:/i", trim($line))) {
+                  $bump = "minor";
+              }
+          }
+
+          $base = $lastTag !== "" ? ltrim($lastTag, "v") : "0.0.0";
+          [$maj, $min, $pat] = array_pad(array_map("intval", explode(".", explode("-", $base)[0])), 3, 0);
+          $next = match ($bump) {
+              "major" => ($maj + 1) . ".0.0",
+              "minor" => "{$maj}." . ($min + 1) . ".0",
+              default => "{$maj}.{$min}." . ($pat + 1),
+          };
+          $tag = "v{$next}";
+          $date = gmdate("Y-m-d");
+
+          $notes = ["## [{$tag}] - {$date}", ""];
+          foreach (array_filter($subjects, static fn (string $s): bool => trim($s) !== "") as $subject) {
+              $notes[] = "- {$subject}";
+          }
+          $notes[] = "";
+
+          $changelogPath = "CHANGELOG.md";
+          $existing = is_file($changelogPath) ? (string) file_get_contents($changelogPath) : "# Changelog\n\n";
+          $header = "# Changelog\n\n";
+          $body = str_starts_with($existing, $header) ? substr($existing, strlen($header)) : $existing;
+          file_put_contents($changelogPath, $header . implode("\n", $notes) . "\n" . ltrim($body));
+
+          $ghOutput = getenv("GITHUB_OUTPUT");
+          if (is_string($ghOutput) && $ghOutput !== "") {
+              file_put_contents($ghOutput, "version={$next}\ntag_name={$tag}\nbump_type={$bump}\n", FILE_APPEND);
+          }
+          echo "Next release: {$tag} ({$bump})\n";
+          '
+
+      - name: Commit CHANGELOG.md
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): prepare ${{ steps.release.outputs.tag_name }} [skip ci]"
+            git pull origin main --rebase || true
+            git push origin main
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag_name }}
+          name: ${{ steps.release.outputs.tag_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync main back to dev branch
+        run: |
+          if git fetch origin dev 2>/dev/null; then
+            git checkout dev
+            if git merge main -m "chore(release): sync ${{ steps.release.outputs.tag_name }} to dev [skip ci]" --no-edit; then
+              git push origin dev || echo "Warning: Failed to push to dev branch."
+            else
+              echo "Warning: Auto-merge into dev encountered conflicts; please merge manually."
+              git merge --abort || true
+            fi
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,183 @@
+# Live Architecture & Data Flow
+
+## ServiceProvider & Configuration Merging
+
+[`LaravelApiSpecsServiceProvider`](../src/LaravelApiSpecsServiceProvider.php) wires the package into Laravel:
+
+- **`register()`**: Skips config loading if `$this->app` implements `CachesConfiguration` and `$this->app->configurationIsCached()` is `true`. Otherwise calls `mergeRecursive()` to merge [`config/api-spec.php`](../config/api-spec.php) into the `'api-spec'` config key.
+- **`arrayMergeRecursive()`**: Recursively merges associative arrays while replacing list arrays (`array_is_list($value)`) wholesale. Nested associative maps (such as `openapi.info`, `scan`, and `middleware_map`) preserve package defaults for omitted keys, whereas list keys (such as `route_blocklist` or `openapi.servers`) are completely replaced by user overrides.
+- **`boot()`**:
+  - When `$this->app->runningInConsole()` is `true`, registers `GenerateCommand`, `GenerateOpenApiCommand`, `GenerateAsyncApiCommand`, and `GeneratePostmanCommand`.
+  - Publishes [`config/api-spec.php`](../config/api-spec.php) to `config_path('api-spec.php')` under the `'api-spec-config'` tag.
+  - Registers a `'Laravel API Specs'` entry in `AboutCommand` displaying `OpenAPI Version`, `AsyncAPI Version`, and `Auto Discovery` (`ENABLED` or `DISABLED`).
+
+---
+
+## Discovery Pipeline
+
+### `DiscoveryEngine` Orchestration & DI Seams
+
+[`DiscoveryEngine`](../src/Discovery/DiscoveryEngine.php) is the central coordinator for both OpenAPI and AsyncAPI discovery. Its constructor requires `Illuminate\Contracts\Routing\Registrar $router` and accepts optional overrides for:
+
+- `?bool $autoDiscoveryEnabled` (defaults to `config('api-spec.auto_discovery', true)` when config is bound)
+- `?array $scanConfig` (defaults to `config('api-spec.scan', [])` when config is bound)
+- `?DiscoveryReport $report`
+- `?RouteDiscovery $routeDiscovery`
+- `?FormRequestDiscovery $formRequestDiscovery`
+- `?ModelDiscovery $modelDiscovery`
+- `?MiddlewareDiscovery $middlewareDiscovery`
+- `?EventDiscovery $eventDiscovery`
+- `?ResourceParser $resourceParser`
+- `?ClassFileScanner $scanner`
+
+When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults sharing the same `DiscoveryReport` and `ClassFileScanner`.
+
+#### OpenAPI Discovery Flow (`discoverOpenApi()`)
+
+1. **Route Collection**: Calls `RouteDiscovery::discover()` to obtain normalized route descriptors.
+2. **Path & Operation Construction (`buildPaths()`)**:
+   - Iterates each route and its HTTP methods.
+   - Disambiguates `operationId` via `resolveOperationId()`: appends `.strtolower($method)` when a route has multiple HTTP methods, and appends `.2`, `.3`, etc. on collisions. Empty or `null` `operation_id` values omit `operationId`.
+   - Builds each operation (`buildOperation()`):
+     - Attaches `tags`, `summary`, `description`, and `deprecated` when non-empty.
+     - Merges route path parameters with `#[QueryParameter]` attributes (`extractQueryParams()`).
+     - For `POST`, `PUT`, and `PATCH` when `autoDiscoveryEnabled` is `true`: resolves `requestBody` via `FormRequestDiscovery::discover()`, or records a `'request_body'` warning in `DiscoveryReport` if no `FormRequest` is present.
+     - Builds `responses` via `buildResponses()`.
+     - Discovers operation `security` via `MiddlewareDiscovery::discoverSecurity()` when `autoDiscoveryEnabled` is `true`.
+     - Strips `null` and `[]` top-level keys from the operation array.
+3. **Response Resolution (`buildResponses()`)**:
+   - Checks explicit `#[Response]` attributes on the controller method first (`getExplicitResponses()`). Within each `#[Response]`, precedence is: `schemaOverride` -> `resource` (parsed via `parseResourceReturnType()`) -> `schema` (`#/components/schemas/<name>`).
+   - Otherwise uses `crud_semantics.success_status`: status `204` returns `'No content'`.
+   - If `return_type` is a `ResourceCollection` subclass, wraps `parseResourceReturnType()` (or `new stdClass()`) in `{ type: 'object', properties: { data: { type: 'array', items: ... } } }`.
+   - If `return_type` is a `JsonResource` subclass, uses `parseResourceReturnType()` (or `new stdClass()`).
+   - Otherwise sets description `'Success'` and logs a `'response'` warning when `autoDiscoveryEnabled` is `true`.
+   - `parseResourceReturnType()` calls `ResourceParser::parse()` and falls back to reflecting a non-empty static `$wrap` property on the resource class (`{ type: 'object', properties: { $wrap: stdClass } }`).
+4. **Components Construction (`buildComponents()`)**:
+   - When `autoDiscoveryEnabled` is `true`:
+     - Scans `scan.models` (defaults to `[app_path('Models')]`) via `ModelDiscovery::discoverAll()`.
+     - Scans `scan.resources` (defaults to `[]`) via `ClassFileScanner` and `addResourceSchema()`.
+   - Across all routes (even when `autoDiscoveryEnabled` is `false`), calls `addResourceSchema()` for `return_type` and every `#[Response(resource: ...)]` class.
+   - `addResourceSchema()` skips `ResourceCollection` subclasses (inlined per endpoint), deduplicates by `$reflection->getShortName()`, and registers parsed schemas under `components.schemas`.
+   - Attaches `MiddlewareDiscovery::getSecuritySchemes()` under `components.securitySchemes` when non-empty.
+
+#### AsyncAPI Discovery Flow (`discoverAsyncApi()`)
+
+1. Normalizes `scan.events` (defaulting to `[app_path('Events')]`) and `scan.observers` (defaulting to `[app_path('Observers')]`).
+2. Calls `EventDiscovery::discover(array_merge($eventsDirs, $observersDirs), $this->autoDiscoveryEnabled)`.
+3. Builds `operations` from discovered channels and their `messages`: generates operation keys (`on<Channel>` for single-message channels or `on<Channel><Message>` for multi-message channels, disambiguated with numeric suffixes), linking `$ref` pointers to `#/channels/<channelId>` and `#/channels/<channelId>/messages/<messageId>`.
+
+---
+
+### Individual Discovery Components
+
+- **[`ClassFileScanner`](../src/Discovery/ClassFileScanner.php)**:
+  - `phpFiles(string $directory)`: Recursively traverses `$directory` for `.php` files and returns sorted pathnames (`[]` if `$directory` does not exist).
+  - `classFromFile(string $filePath)`: Tokenizes file contents with `PhpToken::tokenize()` (stripping ignorable tokens), tracks `T_NAMESPACE`, locates the first non-ignored `T_CLASS` declaration (skipping `::class`, `->class`, `?->class`, `new class`, and `new readonly class`), builds the FQCN, and returns it only if `class_exists($fqcn)` is `true`.
+
+- **[`RouteDiscovery`](../src/Discovery/RouteDiscovery.php)**:
+  - Iterates `$router->getRoutes()->getRoutes()`, skipping fallback routes and routes matching `api-spec.route_blocklist` via `Str::is()` (recording a `'routes'` warning on blocklist matches).
+  - Resolves `Controller@method` strings or invokable controller classes implementing `__invoke` (logging a warning and skipping closures or invalid actions).
+  - Excludes routes whose controller class or method carries `#[ExcludeRoute]`.
+  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[QueryParameter]`, or `#[Response]`).
+  - Strips `HEAD` from route HTTP methods; maps CRUD semantics (`index` -> `200` collection, `store` -> `201`, `destroy` -> `204`, default -> `200`).
+  - Extracts path parameters with PHP parameter type mapping (`int` -> `integer`, `float` -> `number`, `bool` -> `boolean`, default `string`) and `route->wheres` regex patterns.
+  - Detects `FormRequest` parameter classes, `JsonResource`/`ResourceCollection` return types (including `ReflectionUnionType`), gathered middleware, PHPDoc summary/description/`@deprecated`, and `#[Operation]` overrides.
+
+- **[`FormRequestDiscovery`](../src/Discovery/FormRequestDiscovery.php)**:
+  - Memoizes discovered schemas in `$discovered` per class name.
+  - Verifies `rules()` exists (logging a `'form_request'` warning if absent), resolves the `FormRequest` via container (`$this->app ?? app()`) falling back to `newInstanceWithoutConstructor()` on `ValidationException` or `Throwable`, and invokes `rules()`.
+  - Normalizes pipe-delimited string rules, array rules, and rule objects (`Collection<int, string|object>`), preserving `Illuminate\Validation\Rules\In` and `Illuminate\Validation\Rules\Enum` instances alongside rule strings.
+  - Splits field keys on `.` (`splitFieldSegments()`) into a nested rule tree (`insertRuleNode()`), building recursive schemas (`buildObjectSchema()` / `buildNodeSchema()`):
+    - Named child segments produce nested `'object'` schemas with `properties` and per-object `required` lists (ignoring top-level `'*'` keys).
+    - Wildcard `'*'` child segments produce `'array'` schemas whose `items` schema is built recursively from the `'*'` subtree, with parent-level constraints applied to the array schema.
+  - Processes leaf fields sequentially:
+    1. `resolveBaseType()`: Maps `Rule::enum(...)` via `extractEnumData()` (`'integer'` for `int`-backed `BackedEnum`, `'string'` for string-backed `BackedEnum` or `UnitEnum`), and string rules `string`, `integer`, `numeric`, `boolean`, `array` (`items: new stdClass()`), `file`/`image` (`binary`), `date`, `email`, `url` (`uri`), `uuid`, `ip` (`ipv4`), `json` (`object`), `digits:`. Defaults to `'string'`.
+    2. `applyConstraints()`: Maps `Rule::in(...)` (`extractInValues()` extracting scalar values, `BackedEnum::$value`, or `UnitEnum::$name`) and `Rule::enum(...)` (`extractEnumData()` reflecting `type`, `only`, and `except` filters on `$enumClass::cases()`) to `enum`; applies string rules `min:`, `max:`, `between:` (to `minLength`/`maxLength`, `minItems`/`maxItems`, or `minimum`/`maximum`), `in:`, `regex:` (`pattern`), `confirmed` (`x-confirmed: true`), and `digits:N` (`pattern: ^\d{N}$`). Marks fields `required` when `'required'` is present without `'nullable'`.
+
+- **[`ModelDiscovery`](../src/Discovery/ModelDiscovery.php)**:
+  - Memoizes discovered schemas in `$discovered` per class name; skips non-`Model` and abstract classes; instantiates via `newInstanceWithoutConstructor()`.
+  - Reads table columns via `Schema::getColumnListing($model->getTable())` inside `rescue()`, falling back to `inferColumnsFromFillable()` (`$fillable`, prepended `'id'`, and `'created_at'`/`'updated_at'` if `usesTimestamps()`).
+  - Excludes `$hidden` columns and enforces `$visible` allowlists when non-empty.
+  - Maps column types via `$casts` (`castToSchemaType()`, stripping `:args`) or column-name heuristics (`_id`/`id`, `created_at`/`updated_at`/`deleted_at`/`_at`, `_date`/`date_`/`date`, `is_`/`has_`, `price`/`amount`/`total`, `count`/`_count`, `email`, `uuid`).
+
+- **[`MiddlewareDiscovery`](../src/Discovery/MiddlewareDiscovery.php)**:
+  - Reads `middleware_map` (constructor-injected or `config('api-spec.middleware_map', [])`).
+  - Matches exact middleware names first, then parameterized prefixes before `:` (e.g., `auth:sanctum` matches `auth:api-token`).
+  - Derives OpenAPI scheme names (`auth:X` -> `X`, `auth.basic` -> `basic`, otherwise dots/underscores replaced with hyphens).
+  - For definitions with `type === 'oauth2'`, `buildScheme()` reads an optional non-empty string `tokenUrl` from the definition (falling back to `url('/oauth/token')`), strips `tokenUrl` from the top-level scheme object, and populates `flows.clientCredentials` (`tokenUrl`, `scopes: new stdClass()`).
+
+- **[`EventDiscovery`](../src/Discovery/EventDiscovery.php)**:
+  - Combines auto-discovery (when enabled) with explicit `#[AsyncApiChannel]` attribute discovery across the scanned directories; explicit channels merge into and override matching auto-discovered channels (`mergeChannel()`).
+  - Auto-discovery classifies:
+    - **Events**: Classes implementing `ShouldBroadcast`, classes in directories containing `'event'` (unless observer), or `*Event` classes. Inspects constructor parameter types (`int`, `float`, `bool`, `array`, default `string`) for payload properties; broadcast events get `broadcast.<channelId>` addresses.
+    - **Observers**: `*Observer` classes with Eloquent lifecycle methods (`created`, `updated`, `deleted`, `restored`, `forceDeleted`) or classes in `'observer'` directories with those methods. Resolves target model class from discovered classes, method first-parameter type-hints, or `App\Models\<Model>`, emitting `<tableName>.<event>` channels referencing `#/components/schemas/<Model>`.
+  - Explicit `#[AsyncApiChannel]` attributes on classes or methods sanitize addresses to camelCase channel IDs, validate actions (`'send'` or `'receive'`, warning and defaulting invalid values to `'send'`), and build message payloads from `messageSchema` or an empty object schema.
+
+---
+
+## AST Parsing (`ResourceParser`)
+
+[`ResourceParser`](../src/AST/ResourceParser.php) uses `nikic/php-parser` (`ParserFactory::createForNewestSupportedVersion()`) to inspect the `toArray()` method of a `JsonResource` without executing it:
+
+- Reflects the class, locates its source file, parses the AST, and runs `PhpParser\NodeVisitor\NameResolver` before the class visitor so `use` imports and aliased class names resolve to their underlying class names before `getLast()` extracts schema names.
+- Visits only the `Class_` matching `$reflection->getShortName()` and its `toArray` method.
+- Extracts return schemas from direct `return [...]` array expressions or `return array_merge([...], ...)` literal array arguments.
+- Infers OpenAPI property schemas from expressions:
+  - `$this->whenLoaded(...)` / `$this->when(...)`: uses key-name heuristics when the value argument is omitted, infers the value expression otherwise, and marks nullable when the default argument is `null`.
+  - `$this->whenCounted(...)` / `$this->count(...)`: `integer`.
+  - `Resource::collection(...)`, `->collection()`, `Resource::make(...)`, `Resource::resolve(...)`, `new Resource(...)`: `$ref` to `#/components/schemas/<Class>` (or `array` of `$ref` for collections, falling back to `type: 'object'` when non-static).
+  - Ternary (`?:`), null-coalesce (`?? null`), and `null` constants: wraps inferred types with `nullable` (`['<type>', 'null']` or `anyOf` with `['type' => 'null']` for `$ref`).
+  - Scalar literals (`String_`, `Int_`, `Float_`, `true`/`false`), array literals (`array` with `stdClass` items), and fallback key-name heuristics (`_id`/`id`, `_count`/`count_`/`count`, `_at`/`date`, `is_`/`has_`, `price`/`amount`/`total`, default `string`).
+
+---
+
+## Schema Builders & Formatters
+
+### Schema Builders
+
+- **[`OpenApiSpec`](../src/Schema/OpenApi/OpenApiSpec.php)**: Combines `config('api-spec.openapi')`, `app.name`, `app.url`, and `DiscoveryEngine::discoverOpenApi()`. Resolves `null` server URLs to `app.url`, uses `new stdClass()` when `paths` is empty, and includes `components`, `tags`, and `security` only when non-empty.
+- **[`AsyncApiSpec`](../src/Schema/AsyncApi/AsyncApiSpec.php)**: Combines `config('api-spec.asyncapi')`, `app.name`, and `DiscoveryEngine::discoverAsyncApi()`, emitting `asyncapi`, `info`, and optional `id`, `defaultContentType`, `servers`, `channels`, and `operations`.
+- **[`PostmanCollection`](../src/Schema/Postman/PostmanCollection.php)**: Consumes `DiscoveryEngine::discoverOpenApi()`, groups requests into folders by first operation tag (`'default'` fallback), converts `{param}` / `{param?}` segments to `:param` variables, maps query parameters, maps operation `security` requirements against `components.securitySchemes` into `request['auth']` (`http` `bearer` -> `bearer` with `{{bearer_token}}`, `http` `basic` -> `basic` with `{{username}}`/`{{password}}`, `apiKey` -> `apikey` with `key`/`{{api_key}}`/`in`, `oauth2` -> `bearer` with `{{oauth_token}}`), generates flat JSON request body examples (`generateExample()`), and resolves the `base_url` collection variable from `app.url`.
+
+### Formatters & Contract
+
+- **[`SpecFormatterInterface`](../src/Contracts/SpecFormatterInterface.php)**: Defines `format(array $spec): string`, `getContentType(): string`, and `getFileExtension(): string`.
+- **[`JsonFormatter`](../src/Formatters/JsonFormatter.php)**: Encodes with `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR` (`.json`, `application/json`).
+- **[`YamlFormatter`](../src/Formatters/YamlFormatter.php)**: Dumps via `Symfony\Component\Yaml\Yaml::dump()` with `Yaml::DUMP_OBJECT_AS_MAP | Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE` (`.yaml`, `application/x-yaml`).
+
+---
+
+## `DiscoveryReport`, Attributes & Console Commands
+
+### `DiscoveryReport`
+
+[`DiscoveryReport`](../src/Report/DiscoveryReport.php) accumulates `'success'`, `'warning'`, and `'error'` entries (`category`, `message`), exposes filtered list getters (`getSuccesses()`, `getWarnings()`, `getErrors()`), checks issues via `hasIssues()`, and formats console output via `render()`.
+
+### Attributes (`src/Attributes/`)
+
+- [`Operation`](../src/Attributes/Operation.php) (`TARGET_METHOD`): Overrides `id`, `tags`, and `deprecated`.
+- [`QueryParameter`](../src/Attributes/QueryParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI query parameters and builds parameter/schema arrays via `toParameter()` and `toSchema()`.
+- [`Response`](../src/Attributes/Response.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares explicit status responses with `description`, `resource`, `schema`, or `schemaOverride`.
+- [`ExcludeRoute`](../src/Attributes/ExcludeRoute.php) (`TARGET_METHOD | TARGET_CLASS`): Excludes a controller class or action method from discovery.
+- [`AsyncApiChannel`](../src/Attributes/AsyncApiChannel.php) (`TARGET_CLASS | TARGET_METHOD | IS_REPEATABLE`): Declares an explicit AsyncAPI channel (`address`, `action`, `description`, `messageSchema`).
+
+### Console Commands (`src/Console/`)
+
+- [`GenerateCommand`](../src/Console/GenerateCommand.php) (`spec:generate --format=json --output= --type=openapi`)
+- [`GenerateOpenApiCommand`](../src/Console/GenerateOpenApiCommand.php) (`spec:openapi --format=json --output=`)
+- [`GenerateAsyncApiCommand`](../src/Console/GenerateAsyncApiCommand.php) (`spec:asyncapi --format=json --output=`)
+- [`GeneratePostmanCommand`](../src/Console/GeneratePostmanCommand.php) (`spec:postman --output=`, JSON only)
+
+Each command resolves `DiscoveryEngine` via method injection, creates missing parent directories when `--output` is supplied, and renders `DiscoveryReport` when `hasIssues()` is `true` (to stderr via `ConsoleOutputInterface::getErrorOutput()` when outputting spec content to stdout, or to standard output when `--output` is specified).
+
+---
+
+## Known Architectural Boundaries & Limitations
+
+- **`ResourceParser` AST Scope**: Only `toArray()` methods returning a literal array or `array_merge(...)` of literal arrays yield property schemas; dynamic variables, loops, or parent calls return `null` (falling back to `$wrap` or `stdClass`). Class matching inside a file uses `$reflection->getShortName()`.
+- **`ClassFileScanner` Constraints**: Requires classes to be autoloadable (`class_exists()`) and extracts only the first non-ignored `T_CLASS` declaration in a file (not interfaces, traits, or enums).
+- **Closure Routes**: `RouteDiscovery` skips closure routes and non-class actions, emitting a warning.
+- **`FormRequestDiscovery` Instantiation**: Invokes `rules()` via container resolution or `newInstanceWithoutConstructor()`; `rules()` implementations depending on uninitialized state or live request inputs may throw and fall back to a warning.
+- **`ModelDiscovery` Scope**: Reads database schema columns (with `$fillable` + `id` + timestamps fallback) and casts; it does not traverse Eloquent relationship methods.
+- **Component Schema Keying**: `DiscoveryEngine` keys `components.schemas` by class short name, so identically named classes in different namespaces overwrite or deduplicate by short name; `ResourceCollection` subclasses are always inlined per endpoint.
+- **`PostmanCollection` Body Examples**: `generateExample()` builds flat property examples and does not dereference `$ref` pointers.

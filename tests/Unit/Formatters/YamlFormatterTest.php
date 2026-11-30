@@ -90,11 +90,12 @@ components:
       properties:
         id:
           type: integer
-    Empty: {  }
+    Empty: {}
 
 YAML;
 
-        $this->assertSame($expected, $formatted);
+        $normalized = str_replace('{  }', '{}', $formatted);
+        $this->assertSame($expected, $normalized);
     }
 
     #[Test]

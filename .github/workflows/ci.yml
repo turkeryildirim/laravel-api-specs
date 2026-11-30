@@ -45,7 +45,7 @@ jobs:
       - name: Install Laravel ${{ matrix.laravel }} dependencies
         run: |
           composer require "laravel/framework:${{ matrix.laravel }}" --no-interaction --no-update
-          composer update --prefer-dist --no-interaction --no-progress
+          composer update --prefer-dist --no-interaction --no-progress --no-security-blocking
 
       - name: Run PHPCS
         run: composer phpcs

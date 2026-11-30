@@ -2,7 +2,7 @@
 
 ## Package Identity & Stack
 
-- **Package**: `turker/laravel-api-specs` (MIT license)
+- **Package**: `turkeryildirim/laravel-api-specs` (MIT license)
 - **Repository**: <https://github.com/turkeryildirim/laravel-api-specs> (`git@github.com:turkeryildirim/laravel-api-specs.git`)
 - **Description**: Auto-generate OpenAPI 3.1, AsyncAPI 3.1, and Postman Collection v2.1 specifications from Laravel projects.
 - **Root Namespaces**:

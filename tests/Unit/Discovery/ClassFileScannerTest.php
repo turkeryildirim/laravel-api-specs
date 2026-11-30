@@ -161,6 +161,20 @@ final class ClassFileScannerTest extends TestCase
         $this->assertNull($resolved);
     }
 
+    #[Test]
+    public function classFromFileSkipsAnonymousReadonlyClassBeforeNamedClass(): void
+    {
+        $filePath = $this->tempDir . '/AfterReadonlyAnonymous.php';
+        $php = "<?php\n\nnamespace Turker\\LaravelApiSpecs\\Tests\\Fixtures\\Discovery\\Scanner;\n\n"
+            . "\$anon = new readonly class {};\n\nclass RegularClass {}\n";
+        file_put_contents($filePath, $php);
+
+        $scanner = new ClassFileScanner();
+        $resolved = $scanner->classFromFile($filePath);
+
+        $this->assertSame(RegularClass::class, $resolved);
+    }
+
     /**
      * @return array<string, array{0: string}>
      */

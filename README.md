@@ -5,7 +5,7 @@
 
 Generate **OpenAPI 3.1.0**, **AsyncAPI 3.1.0**, and **Postman Collection v2.1** specifications directly from your Laravel codebase.
 
-`turker/laravel-api-specs` inspects your registered routes, controller signatures, `FormRequest` validation rules, `JsonResource` classes, Eloquent models, middleware, events, and observers using PHP reflection and `nikic/php-parser` AST analysis—with PHP 8 attributes available whenever you want explicit control.
+`turkeryildirim/laravel-api-specs` inspects your registered routes, controller signatures, `FormRequest` validation rules, `JsonResource` classes, Eloquent models, middleware, events, and observers using PHP reflection and `nikic/php-parser` AST analysis—with PHP 8 attributes available whenever you want explicit control.
 
 ---
 
@@ -25,7 +25,7 @@ Generate **OpenAPI 3.1.0**, **AsyncAPI 3.1.0**, and **Postman Collection v2.1** 
 
 ## What It Is & Why Use It
 
-`turker/laravel-api-specs` produces machine-readable API specifications from your existing Laravel application without requiring you to maintain separate YAML/JSON documentation files by hand:
+`turkeryildirim/laravel-api-specs` produces machine-readable API specifications from your existing Laravel application without requiring you to maintain separate YAML/JSON documentation files by hand:
 
 - **OpenAPI `3.1.0`** (JSON or YAML) from Laravel routes, controllers, `FormRequest` rules, `JsonResource` / `ResourceCollection` return types, Eloquent models, and route middleware.
 - **AsyncAPI `3.1.0`** (JSON or YAML) from Laravel events, `ShouldBroadcast` events, Eloquent observers, and `#[AsyncApiChannel]` attributes.
@@ -56,7 +56,7 @@ If your endpoints rely heavily on dynamic runtime response builders or closure r
 Install via Composer:
 
 ```bash
-composer require turker/laravel-api-specs
+composer require turkeryildirim/laravel-api-specs
 ```
 
 The package uses Laravel package auto-discovery to register `Turker\LaravelApiSpecs\LaravelApiSpecsServiceProvider`.

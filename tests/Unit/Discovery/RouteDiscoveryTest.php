@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace Turker\LaravelApiSpecs\Tests\Unit\Discovery;
 
-use Illuminate\Contracts\Routing\Registrar as Router;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Route;
+use Illuminate\Routing\RouteCollection;
+use Illuminate\Routing\Router as ConcreteRouter;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
@@ -36,7 +37,7 @@ class RouteDiscoveryTest extends TestCase
         ?string $expectedReturnType,
         string $expectedSummary,
     ): void {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->{$httpMethod}($uri, [ItemController::class, $controllerMethod])
             ->where('id', '[0-9]+');
 
@@ -135,7 +136,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itExtractsMultilinePhpdocAndTypedParametersWithWheres(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get(
             'items/{rate}/{active}/{slug}/{untyped}/{optionalId?}',
             [ItemController::class, 'customAction'],
@@ -190,7 +191,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itMarksParameterOptionalWhenRouteParameterNameEndsWithQuestionMark(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $optionalRoute = new class (
             'GET',
             'items/{optionalId?}',
@@ -226,7 +227,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itAppliesOperationAttributeOverridesNamedRoutesMiddlewareAndDomain(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get('items/attributed', [ItemController::class, 'attributedMethod'])
             ->name('items.ignoredName')
             ->middleware(['auth:sanctum', 'throttle:60,1'])
@@ -253,7 +254,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itDiscoversInvokableControllersBothNormalizedAndUnnormalized(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get('ping', InvokablePingController::class);
 
         $rawRoute = $router->get('raw-ping', static fn (): string => 'ok');
@@ -275,7 +276,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itHandlesEmptyPhpdocMissingReturnTypeAndUnmatchedRouteParameter(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get('items/{ghostParam}', [ItemController::class, 'emptyDocMethod']);
 
         $report = new DiscoveryReport();
@@ -301,7 +302,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itKeepsOnlyDocumentedOrAttributedRoutesWhenAutoDiscoveryIsDisabled(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get('items/plain', [ItemController::class, 'plainUndocumentedMethod']);
         $router->get('items/doc', [ItemController::class, 'docOnlyMethod']);
         $router->get('items/query', [ItemController::class, 'queryParamOnlyMethod']);
@@ -333,7 +334,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itSkipsFallbackAndBlocklistedRoutes(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->fallback([ItemController::class, 'index']);
         $router->get('_debugbar/open', [ItemController::class, 'index']);
         $router->get('items', [ItemController::class, 'index']);
@@ -358,7 +359,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itSkipsClosureAndNonInvokableRoutesWithWarnings(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get('closure-route', static fn (): string => 'ok');
 
         $invalidRoute = $router->get('invalid-class', static fn (): string => 'ok');
@@ -387,7 +388,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itSkipsNonExistentControllersAndMissingMethodsGracefully(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get('missing-class', ['uses' => 'Turker\\Missing\\NoSuchController@index']);
         $router->get('missing-method', [ItemController::class, 'nonExistentMethod']);
 
@@ -412,7 +413,7 @@ class RouteDiscoveryTest extends TestCase
     #[Test]
     public function itSkipsRoutesWithExcludeRouteAttributeOnMethodOrControllerClass(): void
     {
-        $router = $this->app->make(Router::class);
+        $router = $this->freshRouter();
         $router->get('excluded-class', [ExcludedController::class, 'index']);
         $router->get('excluded-method', [ItemController::class, 'excludedMethod']);
         $router->get('included', [ItemController::class, 'index']);
@@ -425,5 +426,14 @@ class RouteDiscoveryTest extends TestCase
         $this->assertCount(1, $routes);
         $this->assertSame('/included', $routes[0]['uri']);
         $this->assertFalse($report->hasIssues());
+    }
+
+    private function freshRouter(): ConcreteRouter
+    {
+        /** @var ConcreteRouter $router */
+        $router = $this->app->make(ConcreteRouter::class);
+        $router->setRoutes(new RouteCollection());
+
+        return $router;
     }
 }

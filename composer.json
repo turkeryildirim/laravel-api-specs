@@ -1,5 +1,5 @@
 {
-    "name": "turker/laravel-api-specs",
+    "name": "turkeryildirim/laravel-api-specs",
     "description": "Auto-generate OpenAPI 3.1, AsyncAPI 3.1 and Postman specs from Laravel projects",
     "type": "library",
     "license": "MIT",

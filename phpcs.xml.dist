@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ruleset name="Laravel API Specs">
-    <description>PSR-12 coding standard for turker/laravel-api-specs.</description>
+    <description>PSR-12 coding standard for turkeryildirim/laravel-api-specs.</description>
 
     <file>src</file>
     <file>config</file>

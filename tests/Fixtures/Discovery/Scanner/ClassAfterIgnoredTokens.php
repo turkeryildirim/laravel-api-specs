@@ -14,8 +14,6 @@ function scannerIgnoredTokensHelper(object $obj): array
         $nullable?->class,
         new class {
         },
-        new readonly class {
-        },
     ];
 }
 

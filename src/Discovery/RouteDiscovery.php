@@ -125,7 +125,7 @@ class RouteDiscovery
         $parameters = $this->extractParameters($route, $reflection);
         $formRequest = $this->findFormRequest($reflection);
         $returnType = $this->findReturnType($reflection);
-        $middleware = $route->gatherMiddleware();
+        $middleware = $this->extractMiddleware($route);
         $rawDoc = $reflection->getDocComment();
         $docComment = is_string($rawDoc) && $rawDoc !== '' ? $rawDoc : null;
 
@@ -159,6 +159,19 @@ class RouteDiscovery
             'domain' => $route->getDomain(),
             'wheres' => $route->wheres,
         ];
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private function extractMiddleware(Route $route): array
+    {
+        try {
+            return array_values($route->gatherMiddleware());
+        } catch (Throwable) {
+            // Unnormalized invokable routes yield a null controller method in Laravel 12/13 attribute lookup.
+            return array_values($route->middleware());
+        }
     }
 
     /**

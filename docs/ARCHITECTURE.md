@@ -94,6 +94,9 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
     1. `resolveBaseType()`: Maps `Rule::enum(...)` via `extractEnumData()` (`'integer'` for `int`-backed `BackedEnum`, `'string'` for string-backed `BackedEnum` or `UnitEnum`), and string rules `string`, `integer`, `numeric`, `boolean`, `array` (`items: new stdClass()`), `file`/`image` (`binary`), `date`, `email`, `url` (`uri`), `uuid`, `ip` (`ipv4`), `json` (`object`), `digits:`. Defaults to `'string'`.
     2. `applyConstraints()`: Maps `Rule::in(...)` (`extractInValues()` extracting scalar values, `BackedEnum::$value`, or `UnitEnum::$name`) and `Rule::enum(...)` (`extractEnumData()` reflecting `type`, `only`, and `except` filters on `$enumClass::cases()`) to `enum`; applies string rules `min:`, `max:`, `between:` (to `minLength`/`maxLength`, `minItems`/`maxItems`, or `minimum`/`maximum`), `in:`, `regex:` (`pattern`), `confirmed` (`x-confirmed: true`), and `digits:N` (`pattern: ^\d{N}$`). Marks fields `required` when `'required'` is present without `'sometimes'`.
     3. Applies `nullable` to scalar, object, and array schemas, including enum values. An unconditional or `sometimes`-guarded `required` rule rejects null even when `nullable` is also present.
+    4. `parseRegexPattern()` validates PCRE syntax, removes delimiters, and reports invalid patterns, modifiers,
+       and detected PCRE-specific constructs. Detection is conservative and does not prove full compatibility
+       with every OpenAPI consumer's regular-expression engine. Use array rules for patterns containing `|`.
 
 - **[`ModelDiscovery`](../src/Discovery/ModelDiscovery.php)**:
   - Memoizes discovered schemas in `$discovered` per class name; skips non-`Model` and abstract classes; instantiates via `newInstanceWithoutConstructor()`.

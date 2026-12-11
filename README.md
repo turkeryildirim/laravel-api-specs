@@ -165,7 +165,10 @@ When a `POST`, `PUT`, or `PATCH` action type-hints a `FormRequest` subclass in a
    - `min:N`, `max:N`, `between:N,M` -> `minLength`/`maxLength` on `string`, `minItems`/`maxItems` on `array`, `minimum`/`maximum` on `integer`/`number`
    - `in:a,b,c` and `Rule::in(...)` (scalars, `BackedEnum` values, and `UnitEnum` names) -> `enum`
    - `Rule::enum(...)` -> `enum` from `BackedEnum` values or `UnitEnum` case names, honoring `only()` and `except()`
-   - `regex:pattern` -> `pattern`
+   - `regex:pattern` -> `pattern` with the PCRE delimiters removed. Rules containing `|` must use array
+     syntax, for example `['regex:/^(draft|published)$/']`. Invalid patterns, modifiers, and detected
+     PCRE-specific constructs produce a discovery warning and omit `pattern`. Other PCRE constructs may
+     still differ from the regular-expression dialect used by OpenAPI consumers.
    - `digits:N` -> `type: string` with `pattern: ^\d{N}$`
    - `confirmed` -> `x-confirmed: true`
    - `nullable` allows `null` through a type union and adds `null` to an `enum`, when present.

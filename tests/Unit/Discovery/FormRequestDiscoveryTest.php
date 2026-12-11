@@ -18,6 +18,7 @@ use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\EmptyRulesFormRe
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NestedDotRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NonArrayRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NullableRulesFormRequest;
+use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\RegexRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NoRulesClass;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\RuleEnumFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\RuleInFormRequest;
@@ -28,6 +29,37 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 #[CoversClass(FormRequestDiscovery::class)]
 final class FormRequestDiscoveryTest extends TestCase
 {
+    #[Test]
+    public function itConvertsRegexDelimitersAndReportsUnsupportedPatterns(): void
+    {
+        $report = new DiscoveryReport();
+        $schema = (new FormRequestDiscovery($report))->discover(RegexRulesFormRequest::class);
+
+        $this->assertSame([
+            'slash' => ['type' => 'string', 'pattern' => '^[a-z]+$'],
+            'hash' => ['type' => 'string', 'pattern' => '^a#b$'],
+            'paired' => ['type' => 'string', 'pattern' => '^(foo|bar)$'],
+            'escaped_paired' => ['type' => 'string', 'pattern' => '^a\}b$'],
+            'slash_in_class' => ['type' => 'string', 'pattern' => '^[a-z/]+$'],
+            'literal_backslash' => ['type' => 'string', 'pattern' => '^\\\\A$'],
+            'flags' => ['type' => 'string'],
+            'pcre' => ['type' => 'string'],
+            'possessive' => ['type' => 'string'],
+            'horizontal_space' => ['type' => 'string'],
+            'posix_class' => ['type' => 'string'],
+            'pipe_string' => ['type' => 'string'],
+            'invalid' => ['type' => 'string'],
+        ], $schema['properties']);
+        $this->assertCount(7, $report->getWarnings());
+        $this->assertStringContainsString('unsupported PCRE', $report->getWarnings()[0]['message']);
+        $this->assertStringContainsString('unsupported PCRE', $report->getWarnings()[1]['message']);
+        $this->assertStringContainsString('unsupported PCRE', $report->getWarnings()[2]['message']);
+        $this->assertStringContainsString('unsupported PCRE', $report->getWarnings()[3]['message']);
+        $this->assertStringContainsString('unsupported PCRE', $report->getWarnings()[4]['message']);
+        $this->assertStringContainsString('Invalid regex', $report->getWarnings()[5]['message']);
+        $this->assertStringContainsString('Invalid regex', $report->getWarnings()[6]['message']);
+    }
+
     #[Test]
     public function itRepresentsNullableRulesAndRequiredValues(): void
     {
@@ -102,7 +134,7 @@ final class FormRequestDiscoveryTest extends TestCase
             'ip_address' => ['type' => 'string', 'format' => 'ipv4'],
             'payload' => ['type' => 'object'],
             'status' => ['type' => 'string', 'enum' => ['draft', 'published', 'archived']],
-            'slug' => ['type' => 'string', 'pattern' => '/^[a-z0-9-]+$/'],
+            'slug' => ['type' => 'string', 'pattern' => '^[a-z0-9-]+$'],
             'pin' => ['type' => 'string', 'pattern' => '^\d{6}$'],
             'password' => ['type' => 'string', 'x-confirmed' => true],
             'nickname' => ['type' => 'string'],

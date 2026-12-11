@@ -413,7 +413,10 @@ class FormRequestDiscovery
             }
 
             if (preg_match('/^regex:(.+)$/', $rule, $m)) {
-                $prop['pattern'] = $m[1];
+                $pattern = $this->parseRegexPattern($m[1]);
+                if ($pattern !== null) {
+                    $prop['pattern'] = $pattern;
+                }
             }
 
             if (str_starts_with($rule, 'confirmed')) {
@@ -425,6 +428,67 @@ class FormRequestDiscovery
                 $prop['pattern'] = '^\d{' . substr($rule, 7) . '}$';
             }
         }
+    }
+
+    private function parseRegexPattern(string $regex): ?string
+    {
+        $length = strlen($regex);
+        $open = $regex[0];
+        $pairs = ['(' => ')', '[' => ']', '{' => '}', '<' => '>'];
+        $close = $pairs[$open] ?? $open;
+
+        if (ctype_alnum($open) || ctype_space($open) || $open === '\\' || $length < 2) {
+            $this->report->addWarning('form_request', "Invalid regex rule: $regex");
+            return null;
+        }
+
+        $depth = 1;
+        $inClass = false;
+        $end = null;
+        for ($i = 1; $i < $length; $i++) {
+            $char = $regex[$i];
+            if ($char === '\\') {
+                $i++;
+                continue;
+            }
+            if ($open !== '[' && $char === '[') {
+                $inClass = true;
+            } elseif ($open !== '[' && $char === ']') {
+                $inClass = false;
+            }
+            if ($inClass) {
+                continue;
+            }
+            if ($open !== $close && $char === $open) {
+                $depth++;
+            } elseif ($char === $close && --$depth === 0) {
+                $end = $i;
+                break;
+            }
+        }
+
+        if ($end === null || @preg_match($regex, '') === false) {
+            $this->report->addWarning('form_request', "Invalid regex rule: $regex");
+            return null;
+        }
+
+        $pattern = substr($regex, 1, $end - 1);
+        $flags = substr($regex, $end + 1);
+        $scanPattern = preg_replace('/\\\\\\\\/', '', $pattern) ?? $pattern;
+        if (
+            $flags !== ''
+            || preg_match('/\(\?(?:[a-zA-Z-]|[|#(\x27>])|\(\*|\\\\[AaEeGhHKNRvVXZzQpP]/', $scanPattern) === 1
+            || preg_match('/(?:[*+?]|\{\d+(?:,\d*)?\})\+|\[\[:\^?[a-z]+:\]\]/i', $scanPattern) === 1
+        ) {
+            $this->report->addWarning('form_request', "Regex uses unsupported PCRE features: $regex");
+            return null;
+        }
+
+        if (!str_contains('()[]{}.^$*+?|\\', $close)) {
+            $pattern = str_replace('\\' . $close, $close, $pattern);
+        }
+
+        return $pattern;
     }
 
     /**

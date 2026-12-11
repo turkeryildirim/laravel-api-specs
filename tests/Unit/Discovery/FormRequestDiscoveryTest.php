@@ -14,6 +14,7 @@ use stdClass;
 use Turker\LaravelApiSpecs\Discovery\FormRequestDiscovery;
 use Turker\LaravelApiSpecs\Report\DiscoveryReport;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\ConstructorThrowsFormRequest;
+use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\ConditionalSizeRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\EmptyRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NestedDotRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NonArrayRulesFormRequest;
@@ -29,6 +30,63 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 #[CoversClass(FormRequestDiscovery::class)]
 final class FormRequestDiscoveryTest extends TestCase
 {
+    #[Test]
+    public function itMapsSizeRulesAndReportsUnresolvedConditions(): void
+    {
+        $report = new DiscoveryReport();
+        $schema = (new FormRequestDiscovery($report))->discover(ConditionalSizeRulesFormRequest::class);
+        $properties = $schema['properties'];
+
+        $this->assertSame(['type' => 'string', 'minLength' => 3, 'maxLength' => 3], $properties['title']);
+        $this->assertSame(['type' => 'number', 'minimum' => 1.5, 'maximum' => 1.5], $properties['amount']);
+        $this->assertSame(2, $properties['codes']['minItems']);
+        $this->assertSame(2, $properties['codes']['maxItems']);
+        $this->assertSame(2, $properties['profile']['minProperties']);
+        $this->assertSame(2, $properties['profile']['maxProperties']);
+        $this->assertSame(1.5, $properties['upload']['x-laravel-size-kb']);
+        $this->assertSame(['type' => ['string', 'null'], 'not' => ['type' => 'string']], $properties['impossible']);
+        $this->assertCount(2, $report->getWarnings());
+        $this->assertStringContainsString('Unsupported required_if', $report->getWarnings()[0]['message']);
+        $this->assertStringContainsString('Rule::requiredIf', $report->getWarnings()[1]['message']);
+
+        $this->assertTrue(validator(['title' => 'abc', 'amount' => 1.5, 'codes' => ['a', 'b']], [
+            'title' => 'string|size:3',
+            'amount' => 'numeric|size:1.5',
+            'codes' => 'array|size:2',
+        ])->passes());
+        $this->assertTrue(validator(['title' => 'ab'], ['title' => 'string|size:3'])->fails());
+        $this->assertTrue(validator(['impossible' => 'a'], ['impossible' => 'nullable|string|size:1.5'])->fails());
+    }
+
+    #[Test]
+    public function itBuildsConditionalRulesForSiblingsAndWildcardItems(): void
+    {
+        $schema = (new FormRequestDiscovery(new DiscoveryReport()))->discover(ConditionalSizeRulesFormRequest::class);
+        $condition = $schema['allOf'][0];
+        $this->assertSame(['status'], $condition['if']['required']);
+        $this->assertSame(['published', 'review'], $condition['if']['properties']['status']['enum']);
+        $this->assertSame(['detail'], $condition['then']['required']);
+        $this->assertArrayHasKey('not', $condition['then']['properties']['detail']);
+        $this->assertSame(['true', true], $schema['allOf'][1]['if']['properties']['active']['enum']);
+        $this->assertArrayNotHasKey('required', $schema['allOf'][1]['then']);
+        $this->assertSame(['1', 1.0], $schema['allOf'][2]['if']['properties']['priority']['enum']);
+        $metaCondition = $schema['properties']['meta']['allOf'][0];
+        $this->assertSame(['null', null], $metaCondition['if']['properties']['mode']['enum']);
+        $item = $schema['properties']['items']['items'];
+        $this->assertSame(['kind'], $item['allOf'][0]['if']['required']);
+        $this->assertSame(['code'], $item['allOf'][0]['then']['required']);
+
+        $rules = ['status' => 'string', 'detail' => 'nullable|string|required_if:status,published,review'];
+        $this->assertTrue(validator([], $rules)->passes());
+        $this->assertTrue(validator(['status' => 'draft'], $rules)->passes());
+        $this->assertTrue(validator(['status' => 'published'], $rules)->fails());
+        $this->assertTrue(validator(['status' => 'published', 'detail' => null], $rules)->fails());
+        $this->assertTrue(validator(['status' => 'published', 'detail' => 'text'], $rules)->passes());
+        $this->assertTrue(validator(['items' => [['kind' => 'special']]], [
+            'items.*.code' => 'required_if:items.*.kind,special',
+        ])->fails());
+    }
+
     #[Test]
     public function itConvertsRegexDelimitersAndReportsUnsupportedPatterns(): void
     {

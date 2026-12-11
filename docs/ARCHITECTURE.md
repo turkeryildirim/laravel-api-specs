@@ -97,6 +97,10 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
     4. `parseRegexPattern()` validates PCRE syntax, removes delimiters, and reports invalid patterns, modifiers,
        and detected PCRE-specific constructs. Detection is conservative and does not prove full compatibility
        with every OpenAPI consumer's regular-expression engine. Use array rules for patterns containing `|`.
+    5. `size` supplies equal type-specific bounds, with `x-laravel-size-kb` for file uploads. Sibling
+       `required_if` rules add `if`/`then` schemas on the containing object, including wildcard array items.
+       Cross-object conditions, conditions on wildcard values, and `Rule::requiredIf` objects produce warnings.
+       Numeric-string comparison uses explicit candidate values and cannot reproduce every loose comparison.
 
 - **[`ModelDiscovery`](../src/Discovery/ModelDiscovery.php)**:
   - Memoizes discovered schemas in `$discovered` per class name; skips non-`Model` and abstract classes; instantiates via `newInstanceWithoutConstructor()`.

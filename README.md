@@ -163,6 +163,14 @@ When a `POST`, `PUT`, or `PATCH` action type-hints a `FormRequest` subclass in a
    - Unmatched rules default to `string`.
 2. **Constraint application & `required`**:
    - `min:N`, `max:N`, `between:N,M` -> `minLength`/`maxLength` on `string`, `minItems`/`maxItems` on `array`, `minimum`/`maximum` on `integer`/`number`
+   - `size:N` sets both bounds for strings, arrays, nested objects, and numeric fields. Binary files expose the size in
+     kilobytes as `x-laravel-size-kb` because JSON Schema string length does not measure uploaded file size.
+     Fractional or negative lengths are represented as unsatisfiable for non-null strings and arrays.
+   - `required_if:field,value,...` produces JSON Schema `if`/`then` conditions for fields on the same object,
+     including sibling fields within wildcard array items. The condition requires the trigger to be present
+     and rejects null, empty arrays, empty objects, and empty or whitespace-only strings in the required field.
+     Cross-object dependencies and `Rule::requiredIf(...)` produce discovery warnings and are omitted.
+     Laravel's loose comparison of differently formatted numeric strings cannot always be represented exactly.
    - `in:a,b,c` and `Rule::in(...)` (scalars, `BackedEnum` values, and `UnitEnum` names) -> `enum`
    - `Rule::enum(...)` -> `enum` from `BackedEnum` values or `UnitEnum` case names, honoring `only()` and `except()`
    - `regex:pattern` -> `pattern` with the PCRE delimiters removed. Rules containing `|` must use array

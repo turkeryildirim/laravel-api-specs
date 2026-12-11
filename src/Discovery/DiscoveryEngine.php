@@ -85,10 +85,89 @@ class DiscoveryEngine
             $components['securitySchemes'] = $securitySchemes;
         }
 
+        $components = $this->mergeConfiguredComponents($components);
+        $this->checkComponentReferences($paths, $components);
+        $this->checkComponentReferences($components, $components);
+
         return [
             'paths' => $paths,
             'components' => $components,
         ];
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $components
+     * @return array<string, array<string, mixed>>
+     */
+    private function mergeConfiguredComponents(array $components): array
+    {
+        try {
+            $configured = config('api-spec.openapi.components', []);
+        } catch (Throwable) {
+            return $components;
+        }
+        if (!is_array($configured)) {
+            $this->report->addWarning('components', 'Configured components must be an array');
+            return $components;
+        }
+
+        foreach ($configured as $category => $entries) {
+            if (!in_array($category, ['schemas', 'securitySchemes'], true) || !is_array($entries)) {
+                $this->report->addWarning('components', "Unsupported or invalid component category: $category");
+                continue;
+            }
+            foreach ($entries as $name => $definition) {
+                $name = (string) $name;
+                if (preg_match('/^[a-zA-Z0-9._-]+$/D', $name) !== 1) {
+                    $this->report->addWarning('components', "Invalid component name: $name");
+                    continue;
+                }
+                if (
+                    !is_array($definition) && !$definition instanceof stdClass
+                    && !($category === 'schemas' && is_bool($definition))
+                ) {
+                    $this->report->addWarning('components', "Invalid component definition: $category/$name");
+                    continue;
+                }
+                if (isset($components[$category][$name])) {
+                    $this->report->addWarning('components', "Configured component overrides $category/$name");
+                }
+                $components[$category][$name] = $definition;
+            }
+        }
+        return $components;
+    }
+
+    /**
+     * @param array<array-key, mixed> $node
+     * @param array<string, array<string, mixed>> $components
+     */
+    private function checkComponentReferences(array $node, array $components): void
+    {
+        $ref = $node['$ref'] ?? null;
+        if (is_string($ref) && str_starts_with($ref, '#/components/')) {
+            $segments = explode('/', rawurldecode(substr($ref, strlen('#/components/'))));
+            $current = $components;
+            foreach ($segments as $segment) {
+                $segment = str_replace(['~1', '~0'], ['/', '~'], $segment);
+                if ($current instanceof stdClass) {
+                    $current = (array) $current;
+                }
+                if (!is_array($current) || !array_key_exists($segment, $current)) {
+                    $this->report->addWarning('components', "Unresolved component reference: $ref");
+                    break;
+                }
+                $current = $current[$segment];
+            }
+        }
+        foreach ($node as $value) {
+            if ($value instanceof stdClass) {
+                $value = (array) $value;
+            }
+            if (is_array($value)) {
+                $this->checkComponentReferences($value, $components);
+            }
+        }
     }
 
     /**
@@ -511,6 +590,7 @@ class DiscoveryEngine
         $components = [];
         /** @var array<string, array<string, mixed>> $schemas */
         $schemas = [];
+        $schemaSources = [];
 
         if ($this->autoDiscoveryEnabled) {
             $scanConfig = $this->getScanConfig();
@@ -518,17 +598,18 @@ class DiscoveryEngine
             $modelSchemas = $this->modelDiscovery->discoverAll($scanDirs);
             foreach ($modelSchemas as $name => $schema) {
                 $schemas[$name] = $schema;
+                $schemaSources[$name] = 'model';
             }
 
             foreach ($this->scanResources() as $resourceClass) {
-                $this->addResourceSchema($schemas, $resourceClass);
+                $this->addResourceSchema($schemas, $schemaSources, $resourceClass);
             }
         }
 
         foreach ($routes as $routeInfo) {
             $returnType = $routeInfo['return_type'] ?? null;
             if (is_string($returnType) && class_exists($returnType)) {
-                $this->addResourceSchema($schemas, $returnType);
+                $this->addResourceSchema($schemas, $schemaSources, $returnType);
             }
 
             foreach ($this->getResponseAttributes($routeInfo) as $responseAttr) {
@@ -537,7 +618,7 @@ class DiscoveryEngine
                     && $responseAttr->resource !== ''
                     && class_exists($responseAttr->resource)
                 ) {
-                    $this->addResourceSchema($schemas, $responseAttr->resource);
+                    $this->addResourceSchema($schemas, $schemaSources, $responseAttr->resource);
                 }
             }
         }
@@ -551,8 +632,9 @@ class DiscoveryEngine
 
     /**
      * @param array<string, array<string, mixed>> $schemas
+     * @param array<string, string> $sources
      */
-    private function addResourceSchema(array &$schemas, string $resourceClass): void
+    private function addResourceSchema(array &$schemas, array &$sources, string $resourceClass): void
     {
         $reflection = $this->reflectClassIfExists($resourceClass);
         if ($reflection === null) {
@@ -566,12 +648,16 @@ class DiscoveryEngine
 
         $shortName = $reflection->getShortName();
         if (isset($schemas[$shortName])) {
+            if (($sources[$shortName] ?? null) !== $resourceClass) {
+                $this->report->addWarning('components', "Schema name $shortName is shared by multiple classes");
+            }
             return;
         }
 
         $parsed = $this->resourceParser->parse($resourceClass);
         if ($parsed !== null) {
             $schemas[$shortName] = $parsed;
+            $sources[$shortName] = $resourceClass;
         }
     }
 

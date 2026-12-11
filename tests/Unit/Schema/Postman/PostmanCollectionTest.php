@@ -7,6 +7,7 @@ namespace Turker\LaravelApiSpecs\Tests\Unit\Schema\Postman;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use stdClass;
 use Turker\LaravelApiSpecs\Discovery\DiscoveryEngine;
 use Turker\LaravelApiSpecs\Schema\Postman\PostmanCollection;
 use Turker\LaravelApiSpecs\Tests\TestCase;
@@ -243,6 +244,83 @@ final class PostmanCollectionTest extends TestCase
         $this->assertSame($expectedJson, $body['raw']);
     }
 
+    #[Test]
+    public function itGeneratesRecursiveComponentExamplesWithoutInfiniteRecursion(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/nodes' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['$ref' => '#/components/schemas/Node'],
+                ]]],
+            ]]],
+            'components' => ['schemas' => ['Node' => [
+                'type' => 'object',
+                'properties' => [
+                    'value' => ['type' => ['integer', 'null']],
+                    'parent' => ['anyOf' => [['$ref' => '#/components/schemas/Node'], ['type' => 'null']]],
+                    'optional' => ['$ref' => '#/components/schemas/Node'],
+                    'children' => ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/Node']],
+                    'flat' => ['$ref' => '#/components/schemas/Node/properties/value'],
+                    'free' => ['$ref' => '#/components/schemas/Free'],
+                    'empty' => ['$ref' => '#/components/schemas/Empty'],
+                ],
+            ], 'Free' => true, 'Empty' => new stdClass()]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $raw = $collection['item'][0]['item'][0]['request']['body']['raw'];
+        $this->assertSame([
+            'value' => 0, 'parent' => null, 'children' => [], 'flat' => 0, 'free' => [], 'empty' => [],
+        ], json_decode($raw, true));
+    }
+
+    #[Test]
+    public function itReportsRequiredRecursiveSchemasWithoutAnExample(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/nodes' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['$ref' => '#/components/schemas/Node'],
+                ]]],
+            ]]],
+            'components' => ['schemas' => ['Node' => [
+                'type' => 'object',
+                'required' => ['parent'],
+                'properties' => ['parent' => ['$ref' => '#/components/schemas/Node']],
+            ]]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][0]['request']);
+        $this->assertCount(1, $report->getWarnings());
+    }
+
+    #[Test]
+    public function itReportsReferenceConstraintsItCannotApply(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => ['schema' => [
+                    '$ref' => '#/components/schemas/Item',
+                    'required' => ['name'],
+                    'properties' => ['name' => ['type' => 'string']],
+                ]]]],
+            ]]],
+            'components' => ['schemas' => ['Item' => ['type' => 'object']]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][0]['request']);
+        $this->assertStringContainsString('with constraints', $report->getWarnings()[0]['message']);
+    }
+
     /**
      * @return array<string, array{0: array<string, mixed>, 1: string}>
      */
@@ -293,13 +371,9 @@ final class PostmanCollectionTest extends TestCase
                 ['type' => 'object', 'properties' => []],
                 '{}',
             ],
-            'ref schema fallback' => [
-                ['$ref' => '#/components/schemas/MissingModel'],
-                '{}',
-            ],
-            'non-object root schema fallback' => [
+            'array root schema' => [
                 ['type' => 'array', 'items' => ['type' => 'string']],
-                '{}',
+                '[]',
             ],
         ];
     }

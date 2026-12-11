@@ -32,13 +32,14 @@ class PostmanCollection
             $openApi['components']['securitySchemes'] ?? [],
             static fn (mixed $scheme): bool => is_array($scheme),
         );
+        $schemas = is_array($openApi['components']['schemas'] ?? null) ? $openApi['components']['schemas'] : [];
 
         /** @var array<string, array{name: string, item: list<array<string, mixed>>}> $taggedItems */
         $taggedItems = [];
 
         foreach ($paths as $uri => $methods) {
             foreach ($methods as $method => $operation) {
-                $item = $this->buildItem($uri, $method, $operation, $securitySchemes);
+                $item = $this->buildItem($uri, $method, $operation, $securitySchemes, $schemas);
 
                 $tags = is_array($operation['tags'] ?? null) && $operation['tags'] !== []
                     ? $operation['tags']
@@ -116,10 +117,16 @@ class PostmanCollection
     /**
      * @param array<string, mixed> $operation
      * @param array<string, array<string, mixed>> $securitySchemes
+     * @param array<string, mixed> $schemas
      * @return array<string, mixed>
      */
-    private function buildItem(string $uri, string $method, array $operation, array $securitySchemes = []): array
-    {
+    private function buildItem(
+        string $uri,
+        string $method,
+        array $operation,
+        array $securitySchemes = [],
+        array $schemas = [],
+    ): array {
         $baseUrl = '{{base_url}}';
         $parameters = is_array($operation['parameters'] ?? null) ? $operation['parameters'] : [];
 
@@ -182,14 +189,22 @@ class PostmanCollection
         $schema = is_array($jsonContent['schema'] ?? null) ? $jsonContent['schema'] : null;
 
         if ($schema !== null) {
-            $request['body'] = [
-                'mode' => 'raw',
-                'raw' => json_encode(
-                    $this->generateExample($schema),
-                    JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
-                ),
-                'options' => ['raw' => ['language' => 'json']],
-            ];
+            $example = $this->generateExample($schema, $schemas, []);
+            if ($example['success']) {
+                $request['body'] = [
+                    'mode' => 'raw',
+                    'raw' => json_encode(
+                        $example['value'],
+                        JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+                    ),
+                    'options' => ['raw' => ['language' => 'json']],
+                ];
+            } else {
+                $this->engine->getReport()->addWarning(
+                    'postman',
+                    "Could not generate request example for $method $uri",
+                );
+            }
         }
 
         return [
@@ -222,11 +237,78 @@ class PostmanCollection
 
     /**
      * @param array<string, mixed> $schema
-     * @return array<string, mixed>|stdClass
+     * @param array<string, mixed> $schemas
+     * @param list<string> $references
+     * @return array{success: bool, value: mixed}
      */
-    private function generateExample(array $schema): array|stdClass
+    private function generateExample(array $schema, array $schemas, array $references): array
     {
+        if (array_key_exists('example', $schema)) {
+            return ['success' => true, 'value' => $schema['example']];
+        }
+
+        $ref = $schema['$ref'] ?? null;
+        if (is_string($ref)) {
+            if (!str_starts_with($ref, '#/components/schemas/')) {
+                return ['success' => false, 'value' => null];
+            }
+            $siblings = array_diff(array_keys($schema), [
+                '$ref', 'title', 'description', 'summary', 'deprecated', 'readOnly', 'writeOnly',
+            ]);
+            if ($siblings !== []) {
+                $this->engine->getReport()->addWarning('postman', "Cannot generate example for $ref with constraints");
+                return ['success' => false, 'value' => null];
+            }
+            if (in_array($ref, $references, true)) {
+                return ['success' => false, 'value' => null];
+            }
+            $segments = explode('/', rawurldecode(substr($ref, strlen('#/components/schemas/'))));
+            $target = $schemas;
+            foreach ($segments as $segment) {
+                $segment = str_replace(['~1', '~0'], ['/', '~'], $segment);
+                if ($target instanceof stdClass) {
+                    $target = (array) $target;
+                }
+                if (!is_array($target) || !array_key_exists($segment, $target)) {
+                    return ['success' => false, 'value' => null];
+                }
+                $target = $target[$segment];
+            }
+            if ($target === true) {
+                return ['success' => true, 'value' => new stdClass()];
+            }
+            if ($target instanceof stdClass) {
+                $target = (array) $target;
+            }
+            return is_array($target)
+                ? $this->generateExample($target, $schemas, [...$references, $ref])
+                : ['success' => false, 'value' => null];
+        }
+
+        if (is_array($schema['anyOf'] ?? null)) {
+            foreach ($schema['anyOf'] as $branch) {
+                if (is_array($branch)) {
+                    $example = $this->generateExample($branch, $schemas, $references);
+                    if ($example['success']) {
+                        return $example;
+                    }
+                }
+            }
+            return ['success' => false, 'value' => null];
+        }
+
+        if (is_array($schema['enum'] ?? null) && $schema['enum'] !== []) {
+            return ['success' => true, 'value' => reset($schema['enum'])];
+        }
+
         $type = $schema['type'] ?? 'object';
+        if (is_array($type)) {
+            $types = array_values(array_filter(
+                $type,
+                static fn (mixed $value): bool => is_string($value) && $value !== 'null',
+            ));
+            $type = $types[0] ?? 'null';
+        }
 
         if ($type === 'object') {
             $result = [];
@@ -237,35 +319,42 @@ class PostmanCollection
                         continue;
                     }
 
-                    $propType = $prop['type'] ?? 'string';
-                    if (is_array($propType)) {
-                        $nonNullTypes = array_values(array_filter(
-                            $propType,
-                            static fn (mixed $value): bool => is_string($value) && $value !== 'null',
-                        ));
-                        $propType = $nonNullTypes[0] ?? 'null';
-                    }
-                    if (array_key_exists('example', $prop)) {
-                        $result[(string) $name] = $prop['example'];
+                    $example = $this->generateExample($prop, $schemas, $references);
+                    if (!$example['success']) {
+                        $required = is_array($schema['required'] ?? null) ? $schema['required'] : [];
+                        if (in_array($name, $required, true)) {
+                            return ['success' => false, 'value' => null];
+                        }
                         continue;
                     }
-                    $result[(string) $name] = match ($propType) {
-                        'string' => ($prop['format'] ?? '') === 'email' ? 'user@example.com' : 'string',
-                        'integer' => 0,
-                        'number' => 0.0,
-                        'boolean' => true,
-                        'array' => [],
-                        'object' => new stdClass(),
-                        'null' => null,
-                        default => 'string',
-                    };
+                    $result[(string) $name] = $example['value'];
                 }
             }
 
-            return $result !== [] ? $result : new stdClass();
+            return ['success' => true, 'value' => $result !== [] ? $result : new stdClass()];
         }
 
-        return new stdClass();
+        if ($type === 'array' && is_int($schema['minItems'] ?? null) && $schema['minItems'] > 0) {
+            if ($schema['minItems'] > 10 || !is_array($schema['items'] ?? null)) {
+                return ['success' => false, 'value' => null];
+            }
+            $item = $this->generateExample($schema['items'], $schemas, $references);
+            return $item['success']
+                ? ['success' => true, 'value' => array_fill(0, $schema['minItems'], $item['value'])]
+                : $item;
+        }
+
+        $value = match ($type) {
+            'string' => ($schema['format'] ?? '') === 'email' ? 'user@example.com' : 'string',
+            'integer' => 0,
+            'number' => 0.0,
+            'boolean' => true,
+            'array' => [],
+            'null' => null,
+            default => 'string',
+        };
+
+        return ['success' => true, 'value' => $value];
     }
 
     /**

@@ -41,7 +41,14 @@ class OpenApiSpec
         $spec['paths'] = $discovered['paths'] !== [] ? $discovered['paths'] : new stdClass();
 
         if ($discovered['components'] !== []) {
-            $spec['components'] = $discovered['components'];
+            /** @var array<string, mixed> $components */
+            $components = $discovered['components'];
+            foreach ($components as $category => $entries) {
+                if (is_array($entries) && $entries !== [] && array_is_list($entries)) {
+                    $components[$category] = (object) $entries;
+                }
+            }
+            $spec['components'] = $components;
         }
 
         $tags = $config['tags'] ?? [];

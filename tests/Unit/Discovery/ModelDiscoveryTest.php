@@ -246,6 +246,19 @@ class ModelDiscoveryTest extends TestCase
     }
 
     #[Test]
+    public function itReportsModelsWithTheSameShortName(): void
+    {
+        $report = new DiscoveryReport();
+        $discovery = new ModelDiscovery($report);
+
+        $models = $discovery->discoverAll([__DIR__ . '/../../Fixtures/Discovery/ModelCollisions']);
+
+        $this->assertArrayHasKey('Product', $models);
+        $this->assertCount(1, $report->getWarnings());
+        $this->assertStringContainsString('multiple models', $report->getWarnings()[0]['message']);
+    }
+
+    #[Test]
     #[DataProvider('invalidModelClassProvider')]
     public function itReturnsNullForNonExistentNonModelOrAbstractClass(string $modelClass): void
     {

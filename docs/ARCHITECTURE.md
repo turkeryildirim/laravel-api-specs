@@ -59,6 +59,9 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
    - Across all routes (even when `autoDiscoveryEnabled` is `false`), calls `addResourceSchema()` for `return_type` and every `#[Response(resource: ...)]` class.
    - `addResourceSchema()` skips `ResourceCollection` subclasses (inlined per endpoint), deduplicates by `$reflection->getShortName()`, and registers parsed schemas under `components.schemas`.
    - Attaches `MiddlewareDiscovery::getSecuritySchemes()` under `components.securitySchemes` when non-empty.
+   - Merges configured `openapi.components.schemas` and `securitySchemes` into the same discovery result used by
+     OpenAPI and Postman. Explicit definitions win collisions with a warning. Invalid component names and
+     unresolved local component references are reported. Valid recursive references remain in the schema.
 
 #### AsyncAPI Discovery Flow (`discoverAsyncApi()`)
 
@@ -145,7 +148,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 - **[`OpenApiSpec`](../src/Schema/OpenApi/OpenApiSpec.php)**: Combines `config('api-spec.openapi')`, `app.name`, `app.url`, and `DiscoveryEngine::discoverOpenApi()`. Resolves `null` server URLs to `app.url`, uses `new stdClass()` when `paths` is empty, and includes `components`, `tags`, and `security` only when non-empty.
 - **[`AsyncApiSpec`](../src/Schema/AsyncApi/AsyncApiSpec.php)**: Combines `config('api-spec.asyncapi')`, `app.name`, and `DiscoveryEngine::discoverAsyncApi()`, emitting `asyncapi`, `info`, and optional `id`, `defaultContentType`, `servers`, `channels`, and `operations`.
-- **[`PostmanCollection`](../src/Schema/Postman/PostmanCollection.php)**: Consumes `DiscoveryEngine::discoverOpenApi()`, groups requests into folders by first operation tag (`'default'` fallback), converts `{param}` / `{param?}` segments to `:param` variables, maps query parameters, maps operation `security` requirements against `components.securitySchemes` into `request['auth']` (`http` `bearer` -> `bearer` with `{{bearer_token}}`, `http` `basic` -> `basic` with `{{username}}`/`{{password}}`, `apiKey` -> `apikey` with `key`/`{{api_key}}`/`in`, `oauth2` -> `bearer` with `{{oauth_token}}`), generates flat JSON request body examples (`generateExample()`), and resolves the `base_url` collection variable from `app.url`.
+- **[`PostmanCollection`](../src/Schema/Postman/PostmanCollection.php)**: Consumes `DiscoveryEngine::discoverOpenApi()`, groups requests into folders by first operation tag (`'default'` fallback), converts `{param}` / `{param?}` segments to `:param` variables, maps query parameters, maps operation `security` requirements against `components.securitySchemes` into `request['auth']` (`http` `bearer` -> `bearer` with `{{bearer_token}}`, `http` `basic` -> `basic` with `{{username}}`/`{{password}}`, `apiKey` -> `apikey` with `key`/`{{api_key}}`/`in`, `oauth2` -> `bearer` with `{{oauth_token}}`), generates JSON request body examples with local schema references (`generateExample()`), and resolves the `base_url` collection variable from `app.url`.
 
 ### Formatters & Contract
 
@@ -187,5 +190,5 @@ Each command resolves `DiscoveryEngine` via method injection, creates missing pa
 - **Closure Routes**: `RouteDiscovery` skips closure routes and non-class actions, emitting a warning.
 - **`FormRequestDiscovery` Instantiation**: Invokes `rules()` via container resolution or `newInstanceWithoutConstructor()`; `rules()` implementations depending on uninitialized state or live request inputs may throw and fall back to a warning.
 - **`ModelDiscovery` Scope**: Reads database schema columns (with `$fillable` + `id` + timestamps fallback) and casts; it does not traverse Eloquent relationship methods.
-- **Component Schema Keying**: `DiscoveryEngine` keys `components.schemas` by class short name, so identically named classes in different namespaces overwrite or deduplicate by short name; `ResourceCollection` subclasses are always inlined per endpoint.
-- **`PostmanCollection` Body Examples**: `generateExample()` builds flat property examples and does not dereference `$ref` pointers.
+- **Component Schema Keying**: `DiscoveryEngine` keys discovered schemas by class short name. Name collisions produce a warning and the first discovered definition is retained. `ResourceCollection` subclasses are always inlined per endpoint.
+- **`PostmanCollection` Body Examples**: Local schema references are resolved recursively. Cyclic optional properties are omitted, nullable references can become null, and required cycles that cannot produce a finite example cause a warning and omit the body example.

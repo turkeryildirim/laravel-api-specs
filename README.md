@@ -228,6 +228,20 @@ In auto-discovery mode, `ModelDiscovery` scans configured model directories (`ap
 
 Matched schemes are added to `components.securitySchemes` and attached to each operation's `security` array. When generating a Postman collection, `PostmanCollection` also maps operation security (`bearer`, `basic`, `apiKey`, and `oauth2`) from `components.securitySchemes` into each request's `request.auth`.
 
+### Reusable OpenAPI Components
+
+Declare named schemas and security schemes in `openapi.components`. References such as
+`#/components/schemas/ErrorResponse` can be used in `#[Response(schemaOverride: ...)]` and other schemas.
+Component names may contain letters, digits, `.`, `_`, and `-`. Configured definitions take precedence over
+discovered definitions with the same name and produce a discovery warning. Short-name collisions between
+discovered classes also produce a warning. Invalid component names and unresolved local component references
+are reported. Other component categories are not currently supported in configuration.
+
+Postman request examples resolve local schema references. An optional recursive property is omitted when it
+would recurse, and a nullable recursive reference can produce `null`. When a required recursive value has no
+finite example, the request body example is omitted and a warning is reported.
+Additional validation constraints alongside `$ref` are reported when generating Postman examples.
+
 ### Events & Observers (AsyncAPI)
 
 `EventDiscovery` scans the directories configured under `scan.events` and `scan.observers`:
@@ -376,6 +390,15 @@ return [
         ],
         'tags' => [],
         'security' => [],
+        'components' => [
+            'schemas' => [
+                'ErrorResponse' => [
+                    'type' => 'object',
+                    'properties' => ['message' => ['type' => 'string']],
+                ],
+            ],
+            'securitySchemes' => [],
+        ],
     ],
 
     'asyncapi' => [

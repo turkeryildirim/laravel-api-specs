@@ -29,6 +29,43 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 final class DiscoveryEngineTest extends TestCase
 {
     #[Test]
+    public function itMergesConfiguredComponentsAndReportsConflictsAndInvalidReferences(): void
+    {
+        config(['api-spec.openapi.components' => [
+            'schemas' => [
+                'ItemResource' => ['type' => 'string'],
+                'Node' => ['type' => 'object', 'properties' => [
+                    'next' => ['$ref' => '#/components/schemas/Node'],
+                    'missing' => ['$ref' => '#/components/schemas/Missing'],
+                ]],
+                'bad/name' => ['type' => 'string'],
+            ],
+            'securitySchemes' => ['customKey' => ['type' => 'apiKey', 'in' => 'header', 'name' => 'X-Key']],
+        ]]);
+        $router = $this->app->make(Registrar::class);
+        $router->get('/item/{id}', [ItemController::class, 'show']);
+        $report = new DiscoveryReport();
+        $engine = new DiscoveryEngine(
+            $router,
+            autoDiscoveryEnabled: true,
+            scanConfig: ['models' => [], 'resources' => []],
+            report: $report,
+        );
+
+        $result = $engine->discoverOpenApi();
+
+        $this->assertSame(['type' => 'string'], $result['components']['schemas']['ItemResource']);
+        $this->assertArrayHasKey('Node', $result['components']['schemas']);
+        $this->assertArrayNotHasKey('bad/name', $result['components']['schemas']);
+        $this->assertArrayHasKey('customKey', $result['components']['securitySchemes']);
+        $messages = array_column($report->getWarnings(), 'message');
+        $this->assertCount(3, $messages, implode(' | ', $messages));
+        $this->assertStringContainsString('overrides', $messages[0]);
+        $this->assertStringContainsString('Invalid component name', $messages[1]);
+        $this->assertStringContainsString('Missing', $messages[2]);
+    }
+
+    #[Test]
     public function itDiscoversOpenApiFromRealRoutesModelsResourcesAndMiddleware(): void
     {
         /** @var Router $router */

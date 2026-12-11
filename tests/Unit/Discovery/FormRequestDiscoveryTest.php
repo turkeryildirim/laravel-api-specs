@@ -17,6 +17,7 @@ use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\ConstructorThrow
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\EmptyRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NestedDotRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NonArrayRulesFormRequest;
+use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NullableRulesFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\NoRulesClass;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\RuleEnumFormRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Discovery\FormRequest\RuleInFormRequest;
@@ -28,6 +29,42 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 final class FormRequestDiscoveryTest extends TestCase
 {
     #[Test]
+    public function itRepresentsNullableRulesAndRequiredValues(): void
+    {
+        $schema = (new FormRequestDiscovery(new DiscoveryReport()))->discover(NullableRulesFormRequest::class);
+
+        $this->assertSame([
+            'type' => 'object',
+            'properties' => [
+                'choice' => ['type' => ['string', 'null'], 'enum' => ['first', 'second', null]],
+                'priority' => ['type' => ['integer', 'null'], 'enum' => [1, 2, 3, null]],
+                'profile' => [
+                    'type' => ['object', 'null'],
+                    'properties' => ['age' => ['type' => ['integer', 'null']]],
+                ],
+                'tags' => [
+                    'type' => ['array', 'null'],
+                    'items' => ['type' => ['string', 'null']],
+                    'minItems' => 1,
+                ],
+                'required_value' => ['type' => 'string'],
+                'optional_required' => ['type' => 'string'],
+            ],
+            'required' => ['required_value'],
+        ], $schema);
+
+        foreach ([[], ['required_value' => null]] as $data) {
+            $this->assertTrue(validator($data, ['required_value' => 'required|nullable|string'])->fails());
+        }
+        $this->assertTrue(validator(['required_value' => 'value'], [
+            'required_value' => 'required|nullable|string',
+        ])->passes());
+        $rules = ['optional_required' => 'sometimes|required|nullable|string'];
+        $this->assertTrue(validator([], $rules)->passes());
+        $this->assertTrue(validator(['optional_required' => null], $rules)->fails());
+    }
+
+    #[Test]
     public function discoverParsesPipeAndArrayRulesWithTwoPassTypeResolution(): void
     {
         $report = new DiscoveryReport();
@@ -38,7 +75,7 @@ final class FormRequestDiscoveryTest extends TestCase
         $this->assertIsArray($schema);
         $this->assertSame('object', $schema['type']);
         $this->assertSame(
-            ['name', 'age', 'active', 'email', 'password', 'scalar_fallback'],
+            ['name', 'age', 'active', 'email', 'password', 'nickname', 'scalar_fallback'],
             $schema['required'],
         );
 
@@ -153,10 +190,10 @@ final class FormRequestDiscoveryTest extends TestCase
                     'type' => 'object',
                     'properties' => [
                         'city' => ['type' => 'string'],
-                        'zip' => ['type' => 'string', 'minLength' => 5],
+                        'zip' => ['type' => ['string', 'null'], 'minLength' => 5],
                         'country' => ['type' => 'string'],
                     ],
-                    'required' => ['city'],
+                    'required' => ['city', 'country'],
                 ],
                 'items' => [
                     'type' => 'array',
@@ -172,7 +209,7 @@ final class FormRequestDiscoveryTest extends TestCase
                             'note' => ['type' => 'string'],
                             'qty' => ['type' => 'integer', 'minimum' => 1],
                         ],
-                        'required' => ['name'],
+                        'required' => ['name', 'note'],
                     ],
                 ],
                 'user' => [

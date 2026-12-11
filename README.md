@@ -168,10 +168,13 @@ When a `POST`, `PUT`, or `PATCH` action type-hints a `FormRequest` subclass in a
    - `regex:pattern` -> `pattern`
    - `digits:N` -> `type: string` with `pattern: ^\d{N}$`
    - `confirmed` -> `x-confirmed: true`
-   - `required` adds the field to the schema's `required` list unless `nullable` is also present.
+   - `nullable` allows `null` through a type union and adds `null` to an `enum`, when present.
+   - `required` adds the field to the schema's `required` list and rejects null even with `nullable`.
+     With `sometimes`, the field is optional but still rejects null when `required` is present.
+     Laravel also rejects empty values for `required`, which the generated schema does not fully model.
 
 **Nested dot-notation keys** compile into nested OpenAPI `object` and `array` schemas (including nested `required` arrays):
-- `address.city` compiles `address` as `type: object` with `properties.city` (and adds `'city'` to `address.required` when `required` is present without `nullable`).
+- `address.city` compiles `address` as `type: object` with `properties.city` (and adds `'city'` to `address.required` when `required` is present without `sometimes`).
 - `items.*` compiles `items` as `type: array` with the element schema under `items` (preserving array constraints such as `min` or `max` defined on `items`).
 - `items.*.name` compiles `items` as an `array` of `object` items with nested `properties.name` and a nested `required` array inside `items.items`.
 

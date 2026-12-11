@@ -238,14 +238,25 @@ class PostmanCollection
                     }
 
                     $propType = $prop['type'] ?? 'string';
+                    if (is_array($propType)) {
+                        $nonNullTypes = array_values(array_filter(
+                            $propType,
+                            static fn (mixed $value): bool => is_string($value) && $value !== 'null',
+                        ));
+                        $propType = $nonNullTypes[0] ?? 'null';
+                    }
+                    if (array_key_exists('example', $prop)) {
+                        $result[(string) $name] = $prop['example'];
+                        continue;
+                    }
                     $result[(string) $name] = match ($propType) {
-                        'string' => $prop['example']
-                            ?? (($prop['format'] ?? '') === 'email' ? 'user@example.com' : 'string'),
-                        'integer' => $prop['example'] ?? 0,
-                        'number' => $prop['example'] ?? 0.0,
-                        'boolean' => $prop['example'] ?? true,
+                        'string' => ($prop['format'] ?? '') === 'email' ? 'user@example.com' : 'string',
+                        'integer' => 0,
+                        'number' => 0.0,
+                        'boolean' => true,
                         'array' => [],
                         'object' => new stdClass(),
+                        'null' => null,
                         default => 'string',
                     };
                 }

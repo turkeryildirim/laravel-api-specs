@@ -221,11 +221,15 @@ class FormRequestDiscovery
             ARRAY_FILTER_USE_KEY,
         );
 
-        if ($namedChildren !== []) {
-            return $this->buildObjectSchema($namedChildren);
-        }
-
         $rules = $node['rules'] instanceof Collection ? $node['rules'] : collect();
+
+        if ($namedChildren !== []) {
+            $schema = $this->buildObjectSchema($namedChildren);
+            $this->applyConstraints($schema, $rules);
+            $this->applyNullable($schema, $rules);
+
+            return $schema;
+        }
 
         if (isset($children['*'])) {
             $schema = [
@@ -233,6 +237,7 @@ class FormRequestDiscovery
                 'items' => $this->buildNodeSchema($children['*']),
             ];
             $this->applyConstraints($schema, $rules);
+            $this->applyNullable($schema, $rules);
 
             return $schema;
         }
@@ -245,10 +250,8 @@ class FormRequestDiscovery
      */
     private function isFieldRequired(Collection $rules): bool
     {
-        $isNullable = $rules->contains(static fn (string|object $rule): bool => $rule === 'nullable');
-        $isRequired = $rules->contains(static fn (string|object $rule): bool => $rule === 'required');
-
-        return $isRequired && !$isNullable;
+        return $rules->contains(static fn (string|object $rule): bool => $rule === 'required')
+            && !$rules->contains(static fn (string|object $rule): bool => $rule === 'sometimes');
     }
 
     /**
@@ -282,8 +285,31 @@ class FormRequestDiscovery
         }
 
         $this->applyConstraints($prop, $rules);
+        $this->applyNullable($prop, $rules);
 
         return $prop;
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     * @param Collection<int, string|object> $rules
+     */
+    private function applyNullable(array &$schema, Collection $rules): void
+    {
+        if (
+            !$rules->contains(static fn (string|object $rule): bool => $rule === 'nullable')
+            || $rules->contains(static fn (string|object $rule): bool => $rule === 'required')
+        ) {
+            return;
+        }
+
+        if (is_string($schema['type'] ?? null)) {
+            $schema['type'] = [$schema['type'], 'null'];
+        }
+
+        if (isset($schema['enum']) && is_array($schema['enum']) && !in_array(null, $schema['enum'], true)) {
+            $schema['enum'][] = null;
+        }
     }
 
     /**

@@ -265,6 +265,8 @@ final class PostmanCollectionTest extends TestCase
                         'tags' => ['type' => 'array'],
                         'meta' => ['type' => 'object'],
                         'custom' => ['type' => 'null'],
+                        'nullable_integer' => ['type' => ['integer', 'null']],
+                        'null_example' => ['type' => ['string', 'null'], 'example' => null],
                         'invalid' => 'not-an-array',
                     ],
                 ],
@@ -281,7 +283,9 @@ final class PostmanCollectionTest extends TestCase
                     "verified": false,
                     "tags": [],
                     "meta": {},
-                    "custom": "string"
+                    "custom": null,
+                    "nullable_integer": 0,
+                    "null_example": null
                 }
                 JSON,
             ],

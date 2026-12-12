@@ -1,5 +1,20 @@
 # OpenAPI özellikleri uygulama planı
 
+## Uygulama durumu
+
+Bu belgedeki sekiz madde uygulandı. Aşağıdaki ilk inceleme, öneriler ve açık kararlar tarihsel planı kaydeder.
+Güncel API ve destek sınırları için [README](../README.md) ve [mimari](ARCHITECTURE.md) geçerlidir.
+
+- İstek header'ları `HeaderParameter`, durum koduna bağlı yanıt header'ları `Response(headers: ...)` ile tanımlanır.
+- FormRequest `nullable`, `size` ve eş düzey alanlara ait `required_if` kuralları şemaya aktarılır. Dinamik veya
+  desteklenmeyen koşullar uyarıyla raporlanır. Regex ayraçları kaldırılır, tespit edilen uyumsuz PCRE özellikleri
+  uyarıyla bildirilir.
+- Adlandırılmış şemalar ve güvenlik şemaları `openapi.components` altında kaydedilir. `RequestBody` içindeki
+  medya türü şemaları ve `Response` şemaları bileşimler ile bileşen referansları taşıyabilir.
+- `Operation(security: ...)` AND ve OR gruplarını, açık boş listeyi ve anonim alternatifi destekler. Otomatik
+  middleware alternatifleri korunur. Postman'da temsil edilemeyen kombinasyonlar uyarıyla raporlanır.
+- YAML sayısal mapping anahtarları tırnaklanır. Diğer anahtarların tırnaklanması Symfony YAML'a bırakılır.
+
 ## Kapsam ve mevcut durum
 
 Paket OpenAPI 3.1, AsyncAPI 3.1 ve Postman çıktıları üretir. Bu plan, istenen sekiz özelliğin OpenAPI üretimine ve ilgili Postman ile YAML çıktısına etkisini kapsar. Mevcut davranış kod ve README üzerinden incelendi. Bu belge bir uygulama önerisidir ve genel API isimleri karar verilene kadar kesinleşmiş değildir.

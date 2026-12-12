@@ -155,7 +155,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 - **[`SpecFormatterInterface`](../src/Contracts/SpecFormatterInterface.php)**: Defines `format(array $spec): string`, `getContentType(): string`, and `getFileExtension(): string`.
 - **[`JsonFormatter`](../src/Formatters/JsonFormatter.php)**: Encodes with `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR` (`.json`, `application/json`).
-- **[`YamlFormatter`](../src/Formatters/YamlFormatter.php)**: Dumps via `Symfony\Component\Yaml\Yaml::dump()` with `Yaml::DUMP_OBJECT_AS_MAP | Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE` (`.yaml`, `application/x-yaml`).
+- **[`YamlFormatter`](../src/Formatters/YamlFormatter.php)**: Dumps via `Symfony\Component\Yaml\Yaml::dump()` with `Yaml::DUMP_OBJECT_AS_MAP`, `Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE`, and `Yaml::DUMP_NUMERIC_KEY_AS_STRING`. Numeric map keys are quoted while sequences remain sequences (`.yaml`, `application/x-yaml`).
 
 ---
 

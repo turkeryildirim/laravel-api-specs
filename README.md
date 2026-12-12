@@ -93,6 +93,9 @@ php artisan spec:generate --type=asyncapi --format=yaml --output=docs/asyncapi.y
 php artisan spec:generate --type=postman --output=docs/collection.json
 ```
 
+YAML output quotes numeric mapping keys, including OpenAPI response status codes. Other mapping keys are
+quoted when needed by the YAML serializer. JSON output uses the existing JSON formatter.
+
 ### Stdout vs `--output=` and `DiscoveryReport` Behavior
 
 All spec commands inspect the discovery report after building the specification:

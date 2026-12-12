@@ -1,5 +1,13 @@
 # Changelog
 
+## [v1.1.0] - 2026-12-12
+
+- Merge pull request #3 from turkeryildirim/dev
+- docs: document attribute usage with examples
+- feat: describe path parameters with attributes and PHPDoc
+- feat: drop the trailing period from operation summaries
+- feat: declare operation tags at the document root
+
 ## [v1.0.0] - 2026-12-12
 
 - Merge pull request #2 from turkeryildirim/dev

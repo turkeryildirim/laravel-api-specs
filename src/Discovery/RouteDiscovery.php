@@ -292,7 +292,12 @@ class RouteDiscovery
         if (preg_match('/\/\*\*\s*\*?\s*(.+?)(?:[\r\n\*]|\*\/)/', $docComment, $matches)) {
             $summary = trim($matches[1]);
             if ($summary !== '' && $summary !== '/') {
-                return $summary;
+                // A single trailing period is noise in a summary; ellipses stay intact.
+                if (str_ends_with($summary, '.') && !str_ends_with($summary, '..')) {
+                    $summary = rtrim(substr($summary, 0, -1));
+                }
+
+                return $summary !== '' ? $summary : null;
             }
         }
 

@@ -88,7 +88,7 @@ class RouteDiscoveryTest extends TestCase
                 'expectedSemantics' => ['success_status' => 200, 'is_collection' => true],
                 'expectedFormRequest' => null,
                 'expectedReturnType' => ItemCollection::class,
-                'expectedSummary' => 'List all items.',
+                'expectedSummary' => 'List all items',
             ],
             'store' => [
                 'httpMethod' => 'post',
@@ -98,7 +98,7 @@ class RouteDiscoveryTest extends TestCase
                 'expectedSemantics' => ['success_status' => 201, 'is_collection' => false],
                 'expectedFormRequest' => StoreItemRequest::class,
                 'expectedReturnType' => ItemResource::class,
-                'expectedSummary' => 'Create a new item.',
+                'expectedSummary' => 'Create a new item',
             ],
             'show' => [
                 'httpMethod' => 'get',
@@ -108,7 +108,7 @@ class RouteDiscoveryTest extends TestCase
                 'expectedSemantics' => ['success_status' => 200, 'is_collection' => false],
                 'expectedFormRequest' => null,
                 'expectedReturnType' => ItemResource::class,
-                'expectedSummary' => 'Show a single item.',
+                'expectedSummary' => 'Show a single item',
             ],
             'update' => [
                 'httpMethod' => 'put',
@@ -118,7 +118,7 @@ class RouteDiscoveryTest extends TestCase
                 'expectedSemantics' => ['success_status' => 200, 'is_collection' => false],
                 'expectedFormRequest' => StoreItemRequest::class,
                 'expectedReturnType' => ItemResource::class,
-                'expectedSummary' => 'Update an item.',
+                'expectedSummary' => 'Update an item',
             ],
             'destroy' => [
                 'httpMethod' => 'delete',
@@ -128,7 +128,7 @@ class RouteDiscoveryTest extends TestCase
                 'expectedSemantics' => ['success_status' => 204, 'is_collection' => false],
                 'expectedFormRequest' => null,
                 'expectedReturnType' => JsonResponse::class,
-                'expectedSummary' => 'Delete an item.',
+                'expectedSummary' => 'Delete an item',
             ],
         ];
     }
@@ -149,7 +149,7 @@ class RouteDiscoveryTest extends TestCase
 
         $this->assertCount(1, $routes);
         $route = $routes[0];
-        $this->assertSame('Legacy custom action.', $route['summary']);
+        $this->assertSame('Legacy custom action', $route['summary']);
         $this->assertSame("Detailed first line.\nDetailed second line.", $route['description']);
         $this->assertTrue($route['deprecated']);
         $this->assertNull($route['return_type']);
@@ -268,7 +268,7 @@ class RouteDiscoveryTest extends TestCase
         $this->assertCount(2, $routes);
         $this->assertSame('__invoke', $routes[0]['method']);
         $this->assertSame('InvokablePing.invoke', $routes[0]['operation_id']);
-        $this->assertSame('Health ping endpoint.', $routes[0]['summary']);
+        $this->assertSame('Health ping endpoint', $routes[0]['summary']);
         $this->assertSame('__invoke', $routes[1]['method']);
         $this->assertSame('InvokablePing.invoke', $routes[1]['operation_id']);
     }

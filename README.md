@@ -132,7 +132,7 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 
 - **`auto_discovery = true` (default)**: Discovers all non-fallback, non-blocklisted controller routes and infers tags, `operationId`, `FormRequest` request bodies, `JsonResource` response schemas, Eloquent model schemas, middleware security schemes, and convention-based events/observers.
 - **`auto_discovery = false` (explicit mode)**:
-  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
+  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[PathParameter]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
   - **AsyncAPI**: Convention-based event and observer discovery is disabled, while `#[AsyncApiChannel]` attribute discovery **remains active in both `auto_discovery = true` and `auto_discovery = false` modes**.
 
 ### Routes, Path Parameters, Operation IDs & CRUD Semantics
@@ -140,9 +140,9 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 `RouteDiscovery` iterates over registered Laravel routes (skipping fallback routes, `route_blocklist` matches, closure/invalid actions, and methods/classes marked with `#[ExcludeRoute]`):
 
 - **Path parameters**: Extracted from route URI placeholders (`{id}`, `{slug?}` marks `required: false`). Parameter types are resolved from matching controller method parameter type hints (`int` -> `integer`, `float` -> `number`, `bool` -> `boolean`, otherwise `string`), and any `$route->wheres` regex constraints are attached as `schema.pattern`.
-- **Tags & `operationId`**: In auto-discovery mode, the default tag is the controller short name without `Controller` (e.g., `ProductController` -> `Product`). The base `operationId` uses `$route->getName()` if named, or `Tag.method` otherwise. Invokable controllers (`__invoke`) map to `Tag.invoke`.
+- **Tags & `operationId`**: In auto-discovery mode, the default tag is the controller short name without `Controller` (e.g., `ProductController` -> `Product`). The base `operationId` uses `$route->getName()` if named, or `Tag.method` otherwise. Invokable controllers (`__invoke`) map to `Tag.invoke`. Every tag used by an operation (auto-derived or set via `#[Operation(tags: ...)]`) is automatically declared in the root `tags` list as `{name: ...}`, in both discovery modes. Tags configured in `openapi.tags` are listed first, keep their order and extra fields (`description`, `externalDocs`), and take precedence over auto-declared entries with the same name. No `tags` key is emitted when there are none.
 - **Multi-method & duplicate `operationId` disambiguation**: When a single route responds to multiple HTTP methods (excluding `HEAD`), `DiscoveryEngine` appends the lowercase HTTP method (e.g., `Product.update.put`, `Product.update.patch`). Any remaining collisions across routes receive numeric suffixes (`.2`, `.3`, ...).
-- **PHPDoc metadata**: The first line of a controller method docblock becomes `summary`, subsequent non-tag lines become `description`, and `@deprecated` marks `deprecated: true`.
+- **PHPDoc metadata**: The first line of a controller method docblock becomes `summary`, subsequent non-tag lines become `description`, and `@deprecated` marks `deprecated: true`. A single trailing period is stripped from the summary (`List items.` -> `List items`; `...` is kept). `@param <type> $name Text` lines for a URI placeholder supply the path parameter `description` (single-line; `#[PathParameter]` takes precedence).
 - **CRUD status codes**: When no explicit `#[Response]` attribute is present, `index` defaults to `200`, `store` to `201`, `destroy` to `204` (`No content` with no response body), and other methods to `200`.
 
 ### FormRequest Two-Pass Rule Mapping
@@ -296,6 +296,22 @@ public function index(): ProductCollection
 ```
 
 Parameters: `name`, `type = 'string'`, `format = null`, `description = null`, `required = false`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`, `example = null`.
+
+### `#[PathParameter]`
+
+Target: controller method (repeatable). Documents a URI placeholder (OpenAPI path parameter, Postman path variable). Values override what is inferred from the method's type hint and route `where()` constraints.
+
+```php
+use Turker\LaravelApiSpecs\Attributes\PathParameter;
+
+#[PathParameter(name: 'product', description: 'Product identifier', format: 'uuid')]
+public function show(string $product): ProductResource
+{
+    // ...
+}
+```
+
+Parameters: `name`, `description = null`, `type = null` (inferred type is kept when omitted), `format = null`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`, `example = null`. A name that matches no URI placeholder is ignored with a warning; for duplicate names the first wins with a warning. Without the attribute, a `@param` description from the method docblock is used. Descriptions are never invented.
 
 ### `#[HeaderParameter]`
 

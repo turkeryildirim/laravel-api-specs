@@ -261,7 +261,7 @@ final class PostmanCollectionTest extends TestCase
                         'summary' => 'Get user post',
                         'tags' => ['Posts'],
                         'parameters' => [
-                            ['name' => 'user', 'in' => 'path', 'required' => true],
+                            ['name' => 'user', 'in' => 'path', 'required' => true, 'description' => 'User ID'],
                             ['name' => 'post', 'in' => 'path', 'required' => false],
                             ['name' => '', 'in' => 'path', 'required' => true],
                             [
@@ -290,7 +290,7 @@ final class PostmanCollectionTest extends TestCase
         $this->assertSame(['api', 'users', ':user', 'posts', ':post'], $url['path']);
         $this->assertSame(
             [
-                ['key' => 'user', 'value' => ''],
+                ['key' => 'user', 'value' => '', 'description' => 'User ID'],
                 ['key' => 'post', 'value' => ''],
                 ['key' => '', 'value' => ''],
             ],

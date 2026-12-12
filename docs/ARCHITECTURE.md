@@ -40,7 +40,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
    - Disambiguates `operationId` via `resolveOperationId()`: appends `.strtolower($method)` when a route has multiple HTTP methods, and appends `.2`, `.3`, etc. on collisions. Empty or `null` `operation_id` values omit `operationId`.
    - Builds each operation (`buildOperation()`):
      - Attaches `tags`, `summary`, `description`, and `deprecated` when non-empty.
-     - Merges route path parameters with `#[QueryParameter]` and `#[HeaderParameter]` attributes. Invalid,
+     - Merges route path parameters (described via `#[PathParameter]` or PHPDoc `@param`) with `#[QueryParameter]` and `#[HeaderParameter]` attributes. Invalid,
        reserved, and duplicate request header names produce warnings.
      - Uses `#[RequestBody]` content when present, including in explicit mode. Invalid explicit content is reported and omits the body. Otherwise, for `POST`, `PUT`, and `PATCH` when `autoDiscoveryEnabled` is `true`, resolves `requestBody` via `FormRequestDiscovery::discover()` or records a warning when no `FormRequest` is present.
      - Builds `responses` via `buildResponses()`.
@@ -82,7 +82,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
   - Iterates `$router->getRoutes()->getRoutes()`, skipping fallback routes and routes matching `api-spec.route_blocklist` via `Str::is()` (recording a `'routes'` warning on blocklist matches).
   - Resolves `Controller@method` strings or invokable controller classes implementing `__invoke` (logging a warning and skipping closures or invalid actions).
   - Excludes routes whose controller class or method carries `#[ExcludeRoute]`.
-  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`).
+  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[PathParameter]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`).
   - Strips `HEAD` from route HTTP methods; maps CRUD semantics (`index` -> `200` collection, `store` -> `201`, `destroy` -> `204`, default -> `200`).
   - Extracts path parameters with PHP parameter type mapping (`int` -> `integer`, `float` -> `number`, `bool` -> `boolean`, default `string`) and `route->wheres` regex patterns.
   - Detects `FormRequest` parameter classes, `JsonResource`/`ResourceCollection` return types (including `ReflectionUnionType`), gathered middleware, PHPDoc summary/description/`@deprecated`, and `#[Operation]` overrides.
@@ -168,6 +168,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 ### Attributes (`src/Attributes/`)
 
 - [`Operation`](../src/Attributes/Operation.php) (`TARGET_METHOD`): Overrides `id`, `tags`, `deprecated`, and operation security requirements.
+- [`PathParameter`](../src/Attributes/PathParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Describes a URI placeholder; `schemaOverrides()` returns the explicitly set schema keywords merged over the inferred schema.
 - [`QueryParameter`](../src/Attributes/QueryParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI query parameters and builds parameter/schema arrays via `toParameter()` and `toSchema()`.
 - [`HeaderParameter`](../src/Attributes/HeaderParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI request headers using the query parameter schema fields. Postman serializes header examples in simple style.
 - [`RequestBody`](../src/Attributes/RequestBody.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares media types and schemas for an explicit request body, including composed schemas and schema references.

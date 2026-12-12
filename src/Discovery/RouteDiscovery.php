@@ -17,6 +17,7 @@ use Throwable;
 use Turker\LaravelApiSpecs\Attributes\ExcludeRoute;
 use Turker\LaravelApiSpecs\Attributes\Operation as OperationAttribute;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
+use Turker\LaravelApiSpecs\Attributes\RequestBody;
 use Turker\LaravelApiSpecs\Attributes\Response;
 use Turker\LaravelApiSpecs\Report\DiscoveryReport;
 
@@ -335,6 +336,7 @@ class RouteDiscovery
 
         return $reflection->getAttributes(OperationAttribute::class) !== []
             || $reflection->getAttributes(QueryParameter::class) !== []
+            || $reflection->getAttributes(RequestBody::class) !== []
             || $reflection->getAttributes(Response::class) !== [];
     }
 

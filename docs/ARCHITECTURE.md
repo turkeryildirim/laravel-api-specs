@@ -41,7 +41,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
    - Builds each operation (`buildOperation()`):
      - Attaches `tags`, `summary`, `description`, and `deprecated` when non-empty.
      - Merges route path parameters with `#[QueryParameter]` attributes (`extractQueryParams()`).
-     - For `POST`, `PUT`, and `PATCH` when `autoDiscoveryEnabled` is `true`: resolves `requestBody` via `FormRequestDiscovery::discover()`, or records a `'request_body'` warning in `DiscoveryReport` if no `FormRequest` is present.
+     - Uses `#[RequestBody]` content when present, including in explicit mode. Invalid explicit content is reported and omits the body. Otherwise, for `POST`, `PUT`, and `PATCH` when `autoDiscoveryEnabled` is `true`, resolves `requestBody` via `FormRequestDiscovery::discover()` or records a warning when no `FormRequest` is present.
      - Builds `responses` via `buildResponses()`.
      - Discovers operation `security` via `MiddlewareDiscovery::discoverSecurity()` when `autoDiscoveryEnabled` is `true`.
      - Strips `null` and `[]` top-level keys from the operation array.
@@ -81,7 +81,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
   - Iterates `$router->getRoutes()->getRoutes()`, skipping fallback routes and routes matching `api-spec.route_blocklist` via `Str::is()` (recording a `'routes'` warning on blocklist matches).
   - Resolves `Controller@method` strings or invokable controller classes implementing `__invoke` (logging a warning and skipping closures or invalid actions).
   - Excludes routes whose controller class or method carries `#[ExcludeRoute]`.
-  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[QueryParameter]`, or `#[Response]`).
+  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[QueryParameter]`, `#[RequestBody]`, or `#[Response]`).
   - Strips `HEAD` from route HTTP methods; maps CRUD semantics (`index` -> `200` collection, `store` -> `201`, `destroy` -> `204`, default -> `200`).
   - Extracts path parameters with PHP parameter type mapping (`int` -> `integer`, `float` -> `number`, `bool` -> `boolean`, default `string`) and `route->wheres` regex patterns.
   - Detects `FormRequest` parameter classes, `JsonResource`/`ResourceCollection` return types (including `ReflectionUnionType`), gathered middleware, PHPDoc summary/description/`@deprecated`, and `#[Operation]` overrides.
@@ -168,6 +168,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 - [`Operation`](../src/Attributes/Operation.php) (`TARGET_METHOD`): Overrides `id`, `tags`, and `deprecated`.
 - [`QueryParameter`](../src/Attributes/QueryParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI query parameters and builds parameter/schema arrays via `toParameter()` and `toSchema()`.
+- [`RequestBody`](../src/Attributes/RequestBody.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares media types and schemas for an explicit request body, including composed schemas and schema references.
 - [`Response`](../src/Attributes/Response.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares explicit status responses with `description`, `resource`, `schema`, or `schemaOverride`.
 - [`ExcludeRoute`](../src/Attributes/ExcludeRoute.php) (`TARGET_METHOD | TARGET_CLASS`): Excludes a controller class or action method from discovery.
 - [`AsyncApiChannel`](../src/Attributes/AsyncApiChannel.php) (`TARGET_CLASS | TARGET_METHOD | IS_REPEATABLE`): Declares an explicit AsyncAPI channel (`address`, `action`, `description`, `messageSchema`).

@@ -129,7 +129,7 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 
 - **`auto_discovery = true` (default)**: Discovers all non-fallback, non-blocklisted controller routes and infers tags, `operationId`, `FormRequest` request bodies, `JsonResource` response schemas, Eloquent model schemas, middleware security schemes, and convention-based events/observers.
 - **`auto_discovery = false` (explicit mode)**:
-  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
+  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
   - **AsyncAPI**: Convention-based event and observer discovery is disabled, while `#[AsyncApiChannel]` attribute discovery **remains active in both `auto_discovery = true` and `auto_discovery = false` modes**.
 
 ### Routes, Path Parameters, Operation IDs & CRUD Semantics
@@ -289,6 +289,37 @@ public function index(): ProductCollection
 ```
 
 Parameters: `name`, `type = 'string'`, `format = null`, `description = null`, `required = false`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`, `example = null`.
+
+### `#[RequestBody]`
+
+Target: controller method. Defines the complete request body's media types and schemas. The explicit body takes precedence over an automatically discovered `FormRequest` body and also includes the route in explicit mode.
+
+```php
+use Turker\LaravelApiSpecs\Attributes\RequestBody;
+
+#[RequestBody(
+    content: [
+        'application/json' => ['schema' => ['oneOf' => [
+            ['$ref' => '#/components/schemas/CreateProduct'],
+            ['allOf' => [
+                ['$ref' => '#/components/schemas/CreateProduct'],
+                ['type' => 'object', 'properties' => ['quantity' => ['type' => 'integer']]],
+            ]],
+        ]]],
+        'application/xml' => ['schema' => ['type' => 'string']],
+    ],
+    required: true,
+    description: 'Product payload',
+)]
+public function store(): void
+{
+    // ...
+}
+```
+
+Parameters: `content` (a non-empty map of media types to OpenAPI Media Type Objects), `required = false`, `description = null`. Define referenced schemas in `openapi.components.schemas`. A schema may contain `oneOf`, `allOf`, nested schemas, and `$ref` values. The attribute defines the body inline, with references inside its media type schemas. Multiple attributes produce a discovery warning and the first is used. Invalid or empty content produces a warning and omits the request body.
+
+For Postman JSON bodies, a media-type `example` takes precedence over a named inline example and a generated schema example. Composition examples use a deterministic `oneOf` branch and merge compatible object `allOf` branches. The generator checks a limited set of schema constraints and emits a warning when it cannot establish a unique or compatible example. Supply an explicit media-type example for other compositions.
 
 ### `#[Response]`
 

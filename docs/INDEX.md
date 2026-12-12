@@ -28,7 +28,7 @@
 | [`config/api-spec.php`](../config/api-spec.php) | Default configuration (`auto_discovery`, `route_blocklist`, `openapi`, `asyncapi`, `postman`, `scan`, `middleware_map`). |
 | [`src/LaravelApiSpecsServiceProvider.php`](../src/LaravelApiSpecsServiceProvider.php) | Merges package config, registers Artisan commands, publishes `api-spec-config`, and registers `AboutCommand` metadata. |
 | [`src/AST/`](../src/AST) | Static AST analysis for Laravel `JsonResource` classes (`ResourceParser`). |
-| [`src/Attributes/`](../src/Attributes) | PHP attributes for explicit OpenAPI and AsyncAPI metadata (`AsyncApiChannel`, `ExcludeRoute`, `Operation`, `QueryParameter`, `Response`). |
+| [`src/Attributes/`](../src/Attributes) | PHP attributes for explicit OpenAPI and AsyncAPI metadata (`AsyncApiChannel`, `ExcludeRoute`, `Operation`, `QueryParameter`, `RequestBody`, `Response`). |
 | [`src/Console/`](../src/Console) | Artisan spec generation commands (`spec:generate`, `spec:openapi`, `spec:asyncapi`, `spec:postman`). |
 | [`src/Contracts/`](../src/Contracts) | Package contracts (`SpecFormatterInterface`). Excluded from PHPUnit coverage instrumentation. |
 | [`src/Discovery/`](../src/Discovery) | Project introspection pipeline (`DiscoveryEngine`, `ClassFileScanner`, `RouteDiscovery`, `FormRequestDiscovery`, `ModelDiscovery`, `MiddlewareDiscovery`, `EventDiscovery`). |

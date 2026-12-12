@@ -375,7 +375,101 @@ final class PostmanCollectionTest extends TestCase
                 ['type' => 'array', 'items' => ['type' => 'string']],
                 '[]',
             ],
+            'oneOf selects a unique matching branch' => [
+                ['oneOf' => [
+                    ['type' => 'object', 'properties' => ['kind' => ['const' => 'book']], 'required' => ['kind']],
+                    ['type' => 'object', 'properties' => ['kind' => ['const' => 'video']], 'required' => ['kind']],
+                ]],
+                <<<'JSON'
+                {
+                    "kind": "book"
+                }
+                JSON,
+            ],
+            'allOf combines object properties' => [
+                ['allOf' => [
+                    ['type' => 'object', 'properties' => ['id' => ['type' => 'integer']], 'required' => ['id']],
+                    ['type' => 'object', 'properties' => ['name' => ['type' => 'string']], 'required' => ['name']],
+                ]],
+                <<<'JSON'
+                {
+                    "id": 0,
+                    "name": "string"
+                }
+                JSON,
+            ],
         ];
+    }
+
+    #[Test]
+    public function itUsesTheMediaTypeExampleBeforeTheSchemaExample(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'example' => null,
+                    'schema' => ['type' => 'string', 'example' => 'schema example'],
+                ]]],
+            ]]],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertSame('null', $collection['item'][0]['item'][0]['request']['body']['raw']);
+    }
+
+    #[Test]
+    public function itUsesTheFirstInlineNamedMediaExample(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'examples' => ['first' => ['value' => ['id' => 42]]],
+                    'schema' => ['type' => 'object', 'properties' => ['id' => ['type' => 'integer']]],
+                ]]],
+            ]]],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $raw = $collection['item'][0]['item'][0]['request']['body']['raw'];
+        $this->assertSame(['id' => 42], json_decode($raw, true));
+    }
+
+    #[Test]
+    public function itReportsAmbiguousOneOfAndConflictingAllOfExamples(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => [
+                '/ambiguous' => ['post' => ['requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['oneOf' => [['type' => 'string'], ['type' => 'string']]],
+                ]]]]],
+                '/conflicting' => ['post' => ['requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['allOf' => [
+                        ['type' => 'object', 'properties' => ['kind' => ['const' => 'a']]],
+                        ['type' => 'object', 'properties' => ['kind' => ['const' => 'b']]],
+                    ]],
+                ]]]]],
+                '/multiple-compositions' => ['post' => ['requestBody' => ['content' => ['application/json' => [
+                    'schema' => [
+                        'anyOf' => [['type' => 'string'], ['type' => 'integer']],
+                        'oneOf' => [['type' => 'integer'], ['type' => 'boolean']],
+                    ],
+                ]]]]],
+            ],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][0]['request']);
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][1]['request']);
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][2]['request']);
+        $this->assertCount(3, $report->getWarnings());
     }
 
     /**

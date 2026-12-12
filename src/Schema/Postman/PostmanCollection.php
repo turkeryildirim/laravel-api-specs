@@ -186,10 +186,34 @@ class PostmanCollection
         $requestBody = is_array($operation['requestBody'] ?? null) ? $operation['requestBody'] : null;
         $content = is_array($requestBody['content'] ?? null) ? $requestBody['content'] : null;
         $jsonContent = is_array($content['application/json'] ?? null) ? $content['application/json'] : null;
-        $schema = is_array($jsonContent['schema'] ?? null) ? $jsonContent['schema'] : null;
+        $rawSchema = $jsonContent['schema'] ?? null;
+        $schema = $rawSchema instanceof stdClass ? (array) $rawSchema : $rawSchema;
+        if (!is_array($schema) && !is_bool($schema)) {
+            $schema = null;
+        }
 
-        if ($schema !== null) {
-            $example = $this->generateExample($schema, $schemas, []);
+        $hasExample = $jsonContent !== null && array_key_exists('example', $jsonContent);
+        $exampleValue = $hasExample ? $jsonContent['example'] : null;
+        if (!$hasExample && is_array($jsonContent['examples'] ?? null)) {
+            foreach ($jsonContent['examples'] as $namedExample) {
+                if (is_array($namedExample) && array_key_exists('value', $namedExample)) {
+                    $hasExample = true;
+                    $exampleValue = $namedExample['value'];
+                    break;
+                }
+            }
+            if (!$hasExample) {
+                $this->engine->getReport()->addWarning('postman', "No inline example available for $method $uri");
+            }
+        }
+        if ($jsonContent !== null && ($hasExample || $schema !== null)) {
+            if ($hasExample) {
+                $example = ['success' => true, 'value' => $exampleValue];
+            } elseif (is_bool($schema)) {
+                $example = ['success' => $schema, 'value' => new stdClass()];
+            } else {
+                $example = $this->generateExample($schema, $schemas, []);
+            }
             if ($example['success']) {
                 $request['body'] = [
                     'mode' => 'raw',
@@ -286,6 +310,10 @@ class PostmanCollection
         }
 
         if (is_array($schema['anyOf'] ?? null)) {
+            $siblings = array_diff(array_keys($schema), ['anyOf', 'title', 'description', 'example']);
+            if ($siblings !== []) {
+                return ['success' => false, 'value' => null];
+            }
             foreach ($schema['anyOf'] as $branch) {
                 if (is_array($branch)) {
                     $example = $this->generateExample($branch, $schemas, $references);
@@ -295,6 +323,71 @@ class PostmanCollection
                 }
             }
             return ['success' => false, 'value' => null];
+        }
+
+        if (is_array($schema['oneOf'] ?? null)) {
+            foreach ($schema['oneOf'] as $branch) {
+                if (!is_array($branch)) {
+                    continue;
+                }
+                $candidate = $this->generateExample($branch, $schemas, $references);
+                if (!$candidate['success']) {
+                    continue;
+                }
+                $matches = 0;
+                foreach ($schema['oneOf'] as $alternative) {
+                    if (!is_array($alternative)) {
+                        return ['success' => false, 'value' => null];
+                    }
+                    $match = $this->matchesExample($candidate['value'], $alternative, $schemas, 0);
+                    if ($match === null) {
+                        return ['success' => false, 'value' => null];
+                    }
+                    $matches += (int) $match;
+                }
+                $outer = $schema;
+                unset($outer['oneOf']);
+                if ($matches === 1 && $this->matchesExample($candidate['value'], $outer, $schemas, 0) === true) {
+                    return $candidate;
+                }
+            }
+            return ['success' => false, 'value' => null];
+        }
+
+        if (is_array($schema['allOf'] ?? null)) {
+            $result = [];
+            foreach ($schema['allOf'] as $branch) {
+                if (!is_array($branch)) {
+                    return ['success' => false, 'value' => null];
+                }
+                $example = $this->generateExample($branch, $schemas, $references);
+                $value = $example['value'] instanceof stdClass ? (array) $example['value'] : $example['value'];
+                if (!$example['success'] || !is_array($value) || ($value !== [] && array_is_list($value))) {
+                    return ['success' => false, 'value' => null];
+                }
+                foreach ($value as $key => $item) {
+                    if (array_key_exists($key, $result) && $result[$key] !== $item) {
+                        return ['success' => false, 'value' => null];
+                    }
+                    $result[$key] = $item;
+                }
+            }
+            $result = $result !== [] ? $result : new stdClass();
+            foreach ($schema['allOf'] as $branch) {
+                if ($this->matchesExample($result, $branch, $schemas, 0) !== true) {
+                    return ['success' => false, 'value' => null];
+                }
+            }
+            $outer = $schema;
+            unset($outer['allOf']);
+            if ($this->matchesExample($result, $outer, $schemas, 0) !== true) {
+                return ['success' => false, 'value' => null];
+            }
+            return ['success' => true, 'value' => $result];
+        }
+
+        if (array_key_exists('const', $schema)) {
+            return ['success' => true, 'value' => $schema['const']];
         }
 
         if (is_array($schema['enum'] ?? null) && $schema['enum'] !== []) {
@@ -355,6 +448,138 @@ class PostmanCollection
         };
 
         return ['success' => true, 'value' => $value];
+    }
+
+    /**
+     * Returns null when this limited validator cannot determine whether an example matches.
+     *
+     * @param array<string, mixed> $schema
+     * @param array<string, mixed> $schemas
+     */
+    private function matchesExample(mixed $value, array $schema, array $schemas, int $depth): ?bool
+    {
+        if ($depth > 30) {
+            return null;
+        }
+        $supported = ['type', 'properties', 'required', 'enum', 'const', '$ref', 'title', 'description', 'example'];
+        if (array_diff(array_keys($schema), $supported) !== []) {
+            return null;
+        }
+        if (is_string($schema['$ref'] ?? null)) {
+            $ref = $schema['$ref'];
+            if (!str_starts_with($ref, '#/components/schemas/')) {
+                return null;
+            }
+            $target = $schemas;
+            foreach (explode('/', rawurldecode(substr($ref, strlen('#/components/schemas/')))) as $part) {
+                $part = str_replace(['~1', '~0'], ['/', '~'], $part);
+                if ($target instanceof stdClass) {
+                    $target = (array) $target;
+                }
+                if (!is_array($target) || !array_key_exists($part, $target)) {
+                    return null;
+                }
+                $target = $target[$part];
+            }
+            if (is_bool($target)) {
+                if (!$target) {
+                    return false;
+                }
+            } else {
+                $target = $target instanceof stdClass ? (array) $target : $target;
+                if (!is_array($target)) {
+                    return null;
+                }
+                $match = $this->matchesExample($value, $target, $schemas, $depth + 1);
+                if ($match !== true) {
+                    return $match;
+                }
+            }
+            unset($schema['$ref']);
+        }
+
+        if (isset($schema['type'])) {
+            $types = is_array($schema['type']) ? $schema['type'] : [$schema['type']];
+            $actualType = match (true) {
+                $value instanceof stdClass => 'object',
+                is_array($value) => array_is_list($value) ? 'array' : 'object',
+                is_string($value) => 'string',
+                is_int($value) => 'integer',
+                is_float($value) => 'number',
+                is_bool($value) => 'boolean',
+                $value === null => 'null',
+                default => '',
+            };
+            if (
+                !in_array($actualType, $types, true)
+                && !($actualType === 'integer' && in_array('number', $types, true))
+            ) {
+                return false;
+            }
+        }
+        if (array_key_exists('const', $schema) && !$this->sameJsonValue($value, $schema['const'])) {
+            return false;
+        }
+        if (is_array($schema['enum'] ?? null)) {
+            $found = false;
+            foreach ($schema['enum'] as $option) {
+                if ($this->sameJsonValue($value, $option)) {
+                    $found = true;
+                    break;
+                }
+            }
+            if (!$found) {
+                return false;
+            }
+        }
+        $object = $value instanceof stdClass ? (array) $value : $value;
+        if (is_array($object) && (!array_is_list($object) || $value instanceof stdClass)) {
+            foreach (is_array($schema['required'] ?? null) ? $schema['required'] : [] as $name) {
+                if (!is_string($name) || !array_key_exists($name, $object)) {
+                    return false;
+                }
+            }
+            foreach (is_array($schema['properties'] ?? null) ? $schema['properties'] : [] as $name => $property) {
+                if (array_key_exists($name, $object)) {
+                    if (!is_array($property)) {
+                        return null;
+                    }
+                    $match = $this->matchesExample($object[$name], $property, $schemas, $depth + 1);
+                    if ($match !== true) {
+                        return $match;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private function sameJsonValue(mixed $left, mixed $right): bool
+    {
+        if ((is_int($left) || is_float($left)) && (is_int($right) || is_float($right))) {
+            return $left == $right;
+        }
+        if ($left instanceof stdClass || $right instanceof stdClass) {
+            $leftObject = $left instanceof stdClass || (is_array($left) && $left !== [] && !array_is_list($left));
+            $rightObject = $right instanceof stdClass || (is_array($right) && $right !== [] && !array_is_list($right));
+            if (!$leftObject || !$rightObject) {
+                return false;
+            }
+            $left = (array) $left;
+            $right = (array) $right;
+        }
+        if (is_array($left) && is_array($right)) {
+            if (count($left) !== count($right) || array_is_list($left) !== array_is_list($right)) {
+                return false;
+            }
+            foreach ($left as $key => $item) {
+                if (!array_key_exists($key, $right) || !$this->sameJsonValue($item, $right[$key])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return $left === $right;
     }
 
     /**

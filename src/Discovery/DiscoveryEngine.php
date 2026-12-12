@@ -13,6 +13,7 @@ use stdClass;
 use Throwable;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
+use Turker\LaravelApiSpecs\Attributes\RequestBody;
 use Turker\LaravelApiSpecs\Attributes\Response as ResponseAttribute;
 use Turker\LaravelApiSpecs\Report\DiscoveryReport;
 
@@ -348,8 +349,13 @@ class DiscoveryEngine
 
         $formRequest = is_string($routeInfo['form_request'] ?? null) ? $routeInfo['form_request'] : null;
         $isBodyMethod = in_array($method, ['POST', 'PUT', 'PATCH'], true);
+        $explicitBody = $this->getRequestBody($routeInfo);
 
-        if ($this->autoDiscoveryEnabled && $isBodyMethod && $formRequest !== null && $formRequest !== '') {
+        if ($explicitBody !== null) {
+            if ($explicitBody !== []) {
+                $operation['requestBody'] = $explicitBody;
+            }
+        } elseif ($this->autoDiscoveryEnabled && $isBodyMethod && $formRequest !== null && $formRequest !== '') {
             $schema = $this->formRequestDiscovery->discover($formRequest);
             if ($schema !== null) {
                 $operation['requestBody'] = [
@@ -382,6 +388,47 @@ class DiscoveryEngine
         }
 
         return array_filter($operation, static fn (mixed $v): bool => $v !== null && $v !== []);
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return array<string, mixed>|null
+     */
+    private function getRequestBody(array $routeInfo): ?array
+    {
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return null;
+        }
+        $attributes = $reflection->getAttributes(RequestBody::class);
+        if ($attributes === []) {
+            return null;
+        }
+        if (count($attributes) > 1) {
+            $this->report->addWarning('request_body', 'Multiple RequestBody attributes found; using the first');
+        }
+        $body = $attributes[0]->newInstance();
+        if ($body->content === []) {
+            $this->report->addWarning('request_body', 'RequestBody content must not be empty');
+            return [];
+        }
+        $content = $body->content;
+        foreach ($content as $mediaType => $media) {
+            if (!is_string($mediaType) || $mediaType === '' || !is_array($media)) {
+                $this->report->addWarning('request_body', 'RequestBody content contains an invalid media type');
+                return [];
+            }
+            if ($media === []) {
+                $content[$mediaType] = new stdClass();
+            } elseif (($media['schema'] ?? null) === []) {
+                $content[$mediaType]['schema'] = new stdClass();
+            }
+        }
+        $result = ['content' => $content, 'required' => $body->required];
+        if ($body->description !== null) {
+            $result['description'] = $body->description;
+        }
+        return $result;
     }
 
     /**

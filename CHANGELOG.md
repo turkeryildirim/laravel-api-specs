@@ -1,5 +1,21 @@
 # Changelog
 
+## [v1.0.0] - 2026-12-12
+
+- Merge pull request #2 from turkeryildirim/dev
+- ci: run the test matrix only for pull requests targeting main
+- test: isolate discovery warnings from framework routes
+- Merge branch 'test' into dev
+- fix: quote numeric mapping keys in YAML specifications
+- feat: express combined security requirements on operations
+- feat: describe request and response headers
+- feat: support explicit request bodies and composed schemas
+- feat: register reusable OpenAPI components and resolve Postman schema references
+- feat: document size and conditional required validation rules
+- fix: normalize Laravel regex delimiters in OpenAPI patterns
+- feat!: reflect nullable validation rules in generated schemas
+- docs: plan OpenAPI schema and operation enhancements
+
 ## [v0.1.0] - 2026-11-30
 
 - Merge pull request #1 from turkeryildirim/dev

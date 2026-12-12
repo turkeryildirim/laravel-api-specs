@@ -93,6 +93,9 @@ php artisan spec:generate --type=asyncapi --format=yaml --output=docs/asyncapi.y
 php artisan spec:generate --type=postman --output=docs/collection.json
 ```
 
+YAML output quotes numeric mapping keys, including OpenAPI response status codes. Other mapping keys are
+quoted when needed by the YAML serializer. JSON output uses the existing JSON formatter.
+
 ### Stdout vs `--output=` and `DiscoveryReport` Behavior
 
 All spec commands inspect the discovery report after building the specification:
@@ -129,7 +132,7 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 
 - **`auto_discovery = true` (default)**: Discovers all non-fallback, non-blocklisted controller routes and infers tags, `operationId`, `FormRequest` request bodies, `JsonResource` response schemas, Eloquent model schemas, middleware security schemes, and convention-based events/observers.
 - **`auto_discovery = false` (explicit mode)**:
-  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
+  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
   - **AsyncAPI**: Convention-based event and observer discovery is disabled, while `#[AsyncApiChannel]` attribute discovery **remains active in both `auto_discovery = true` and `auto_discovery = false` modes**.
 
 ### Routes, Path Parameters, Operation IDs & CRUD Semantics
@@ -163,15 +166,29 @@ When a `POST`, `PUT`, or `PATCH` action type-hints a `FormRequest` subclass in a
    - Unmatched rules default to `string`.
 2. **Constraint application & `required`**:
    - `min:N`, `max:N`, `between:N,M` -> `minLength`/`maxLength` on `string`, `minItems`/`maxItems` on `array`, `minimum`/`maximum` on `integer`/`number`
+   - `size:N` sets both bounds for strings, arrays, nested objects, and numeric fields. Binary files expose the size in
+     kilobytes as `x-laravel-size-kb` because JSON Schema string length does not measure uploaded file size.
+     Fractional or negative lengths are represented as unsatisfiable for non-null strings and arrays.
+   - `required_if:field,value,...` produces JSON Schema `if`/`then` conditions for fields on the same object,
+     including sibling fields within wildcard array items. The condition requires the trigger to be present
+     and rejects null, empty arrays, empty objects, and empty or whitespace-only strings in the required field.
+     Cross-object dependencies and `Rule::requiredIf(...)` produce discovery warnings and are omitted.
+     Laravel's loose comparison of differently formatted numeric strings cannot always be represented exactly.
    - `in:a,b,c` and `Rule::in(...)` (scalars, `BackedEnum` values, and `UnitEnum` names) -> `enum`
    - `Rule::enum(...)` -> `enum` from `BackedEnum` values or `UnitEnum` case names, honoring `only()` and `except()`
-   - `regex:pattern` -> `pattern`
+   - `regex:pattern` -> `pattern` with the PCRE delimiters removed. Rules containing `|` must use array
+     syntax, for example `['regex:/^(draft|published)$/']`. Invalid patterns, modifiers, and detected
+     PCRE-specific constructs produce a discovery warning and omit `pattern`. Other PCRE constructs may
+     still differ from the regular-expression dialect used by OpenAPI consumers.
    - `digits:N` -> `type: string` with `pattern: ^\d{N}$`
    - `confirmed` -> `x-confirmed: true`
-   - `required` adds the field to the schema's `required` list unless `nullable` is also present.
+   - `nullable` allows `null` through a type union and adds `null` to an `enum`, when present.
+   - `required` adds the field to the schema's `required` list and rejects null even with `nullable`.
+     With `sometimes`, the field is optional but still rejects null when `required` is present.
+     Laravel also rejects empty values for `required`, which the generated schema does not fully model.
 
 **Nested dot-notation keys** compile into nested OpenAPI `object` and `array` schemas (including nested `required` arrays):
-- `address.city` compiles `address` as `type: object` with `properties.city` (and adds `'city'` to `address.required` when `required` is present without `nullable`).
+- `address.city` compiles `address` as `type: object` with `properties.city` (and adds `'city'` to `address.required` when `required` is present without `sometimes`).
 - `items.*` compiles `items` as `type: array` with the element schema under `items` (preserving array constraints such as `min` or `max` defined on `items`).
 - `items.*.name` compiles `items` as an `array` of `object` items with nested `properties.name` and a nested `required` array inside `items.items`.
 
@@ -212,7 +229,25 @@ In auto-discovery mode, `ModelDiscovery` scans configured model directories (`ap
 - **Prefix fallback**: Parameterized middleware such as `auth:api-token` matches the first `middleware_map` entry sharing the same prefix before `:` (e.g., `auth:*`).
 - **OAuth2 flows**: Entries with `'type' => 'oauth2'` in `middleware_map` automatically receive a `clientCredentials` flow using the entry's optional `'tokenUrl'` value, falling back to `url('/oauth/token')` when omitted or empty.
 
-Matched schemes are added to `components.securitySchemes` and attached to each operation's `security` array. When generating a Postman collection, `PostmanCollection` also maps operation security (`bearer`, `basic`, `apiKey`, and `oauth2`) from `components.securitySchemes` into each request's `request.auth`.
+Matched schemes are added to `components.securitySchemes` and attached as alternatives to each operation's `security` array. `#[Operation(security: ...)]` overrides middleware discovery. For example, `#[Operation(security: [['bearer' => [], 'apiKey' => []], ['oauth' => ['read']]])]` requires both bearer and apiKey, or OAuth with the `read` scope. Define referenced schemes in `openapi.components.securitySchemes` or discover them through middleware. Unknown schemes produce warnings.
+
+Omitting `security` inherits root security when middleware did not set operation security. `security: []` disables root security for the operation. `security: [[]]` emits an anonymous alternative as `{}`. Scope lists are preserved in OpenAPI.
+
+Postman selects the first fully representable alternative. It can combine one HTTP or OAuth authentication method with API keys in headers or query parameters. Additional keys use `{{api_key_<scheme-name>}}` placeholders. OAuth credentials use a bearer token placeholder, which must carry the required scopes. When no alternative can be represented, a warning is emitted and no partial authentication is generated.
+
+### Reusable OpenAPI Components
+
+Declare named schemas and security schemes in `openapi.components`. References such as
+`#/components/schemas/ErrorResponse` can be used in `#[Response(schemaOverride: ...)]` and other schemas.
+Component names may contain letters, digits, `.`, `_`, and `-`. Configured definitions take precedence over
+discovered definitions with the same name and produce a discovery warning. Short-name collisions between
+discovered classes also produce a warning. Invalid component names and unresolved local component references
+are reported. Other component categories are not currently supported in configuration.
+
+Postman request examples resolve local schema references. An optional recursive property is omitted when it
+would recurse, and a nullable recursive reference can produce `null`. When a required recursive value has no
+finite example, the request body example is omitted and a warning is reported.
+Additional validation constraints alongside `$ref` are reported when generating Postman examples.
 
 ### Events & Observers (AsyncAPI)
 
@@ -242,7 +277,7 @@ public function index(): ProductCollection
 }
 ```
 
-Parameters: `id` (`?string`), `tags` (`?list<string>`), `deprecated` (`bool = false`).
+Parameters: `id` (`?string`), `tags` (`?list<string>`), `deprecated` (`bool = false`), `security` (`?list<array<string, list<string>>> = null`).
 
 ### `#[QueryParameter]`
 
@@ -262,6 +297,45 @@ public function index(): ProductCollection
 
 Parameters: `name`, `type = 'string'`, `format = null`, `description = null`, `required = false`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`, `example = null`.
 
+### `#[HeaderParameter]`
+
+Target: controller method (repeatable). Declares an OpenAPI request header with the same parameters as
+`#[QueryParameter]`. For example, `#[HeaderParameter(name: 'X-Request-Id', required: true, example: 'abc')]`
+adds a required header and uses `abc` as its Postman example. Optional headers are disabled in Postman.
+Duplicate names are matched case-insensitively and the first definition is retained with a warning.
+`Accept`, `Content-Type`, and `Authorization` are reserved by OpenAPI and are reported and omitted.
+
+### `#[RequestBody]`
+
+Target: controller method. Defines the complete request body's media types and schemas. The explicit body takes precedence over an automatically discovered `FormRequest` body and also includes the route in explicit mode.
+
+```php
+use Turker\LaravelApiSpecs\Attributes\RequestBody;
+
+#[RequestBody(
+    content: [
+        'application/json' => ['schema' => ['oneOf' => [
+            ['$ref' => '#/components/schemas/CreateProduct'],
+            ['allOf' => [
+                ['$ref' => '#/components/schemas/CreateProduct'],
+                ['type' => 'object', 'properties' => ['quantity' => ['type' => 'integer']]],
+            ]],
+        ]]],
+        'application/xml' => ['schema' => ['type' => 'string']],
+    ],
+    required: true,
+    description: 'Product payload',
+)]
+public function store(): void
+{
+    // ...
+}
+```
+
+Parameters: `content` (a non-empty map of media types to OpenAPI Media Type Objects), `required = false`, `description = null`. Define referenced schemas in `openapi.components.schemas`. A schema may contain `oneOf`, `allOf`, nested schemas, and `$ref` values. The attribute defines the body inline, with references inside its media type schemas. Multiple attributes produce a discovery warning and the first is used. Invalid or empty content produces a warning and omits the request body.
+
+For Postman JSON bodies, a media-type `example` takes precedence over a named inline example and a generated schema example. Composition examples use a deterministic `oneOf` branch and merge compatible object `allOf` branches. The generator checks a limited set of schema constraints and emits a warning when it cannot establish a unique or compatible example. Supply an explicit media-type example for other compositions.
+
 ### `#[Response]`
 
 Target: controller method (repeatable). Replaces inferred responses for the operation with explicit definitions.
@@ -271,6 +345,9 @@ use Turker\LaravelApiSpecs\Attributes\Response;
 
 #[Response(status: 200, description: 'Authenticated user', resource: UserResource::class)]
 #[Response(status: 404, description: 'User not found', schema: 'ErrorResponse')]
+#[Response(status: 429, description: 'Rate limit reached', headers: [
+    'Retry-After' => ['description' => 'Seconds until retry', 'schema' => ['type' => 'integer']],
+])]
 #[Response(status: 422, description: 'Validation failed', schemaOverride: [
     'type' => 'object',
     'properties' => [
@@ -283,11 +360,13 @@ public function show(int $id): JsonResponse
 }
 ```
 
-Parameters: `status = 200`, `description = null`, `resource = null`, `schema = null`, `schemaOverride = null`.
+Parameters: `status = 200`, `description = null`, `resource = null`, `schema = null`, `schemaOverride = null`, `headers = []`.
 
 - When `schemaOverride` is provided, it is used directly as the response schema.
 - When `resource` is a `JsonResource` class, `ResourceParser` parses it for the response and registers the resource in `components.schemas` (if not a `ResourceCollection`).
 - When `schema` is provided, it emits `['$ref' => '#/components/schemas/' . $schema]`.
+- `headers` maps names to OpenAPI Header Objects for that response status. Duplicate names are matched
+  case-insensitively and the first is retained. `Content-Type` is ignored with a warning as required by OpenAPI.
 
 ### `#[ExcludeRoute]`
 
@@ -362,6 +441,15 @@ return [
         ],
         'tags' => [],
         'security' => [],
+        'components' => [
+            'schemas' => [
+                'ErrorResponse' => [
+                    'type' => 'object',
+                    'properties' => ['message' => ['type' => 'string']],
+                ],
+            ],
+            'securitySchemes' => [],
+        ],
     ],
 
     'asyncapi' => [

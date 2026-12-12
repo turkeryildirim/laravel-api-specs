@@ -14,11 +14,13 @@ class Operation
 {
     /**
      * @param list<string>|null $tags
+     * @param list<array<string, list<string>>>|null $security
      */
     public function __construct(
         public ?string $id = null,
         public ?array $tags = null,
         public bool $deprecated = false,
+        public ?array $security = null,
     ) {
     }
 }

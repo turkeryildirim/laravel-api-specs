@@ -40,11 +40,12 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
    - Disambiguates `operationId` via `resolveOperationId()`: appends `.strtolower($method)` when a route has multiple HTTP methods, and appends `.2`, `.3`, etc. on collisions. Empty or `null` `operation_id` values omit `operationId`.
    - Builds each operation (`buildOperation()`):
      - Attaches `tags`, `summary`, `description`, and `deprecated` when non-empty.
-     - Merges route path parameters with `#[QueryParameter]` attributes (`extractQueryParams()`).
-     - For `POST`, `PUT`, and `PATCH` when `autoDiscoveryEnabled` is `true`: resolves `requestBody` via `FormRequestDiscovery::discover()`, or records a `'request_body'` warning in `DiscoveryReport` if no `FormRequest` is present.
+     - Merges route path parameters with `#[QueryParameter]` and `#[HeaderParameter]` attributes. Invalid,
+       reserved, and duplicate request header names produce warnings.
+     - Uses `#[RequestBody]` content when present, including in explicit mode. Invalid explicit content is reported and omits the body. Otherwise, for `POST`, `PUT`, and `PATCH` when `autoDiscoveryEnabled` is `true`, resolves `requestBody` via `FormRequestDiscovery::discover()` or records a warning when no `FormRequest` is present.
      - Builds `responses` via `buildResponses()`.
-     - Discovers operation `security` via `MiddlewareDiscovery::discoverSecurity()` when `autoDiscoveryEnabled` is `true`.
-     - Strips `null` and `[]` top-level keys from the operation array.
+     - Uses explicit `#[Operation(security: ...)]` when present. Otherwise discovers operation `security` via `MiddlewareDiscovery::discoverSecurity()` when `autoDiscoveryEnabled` is `true` and inherits root security when no operation security is set. Explicit `security: []` is retained.
+     - Strips `null` and `[]` top-level keys from the operation array before attaching security.
 3. **Response Resolution (`buildResponses()`)**:
    - Checks explicit `#[Response]` attributes on the controller method first (`getExplicitResponses()`). Within each `#[Response]`, precedence is: `schemaOverride` -> `resource` (parsed via `parseResourceReturnType()`) -> `schema` (`#/components/schemas/<name>`).
    - Otherwise uses `crud_semantics.success_status`: status `204` returns `'No content'`.
@@ -59,6 +60,9 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
    - Across all routes (even when `autoDiscoveryEnabled` is `false`), calls `addResourceSchema()` for `return_type` and every `#[Response(resource: ...)]` class.
    - `addResourceSchema()` skips `ResourceCollection` subclasses (inlined per endpoint), deduplicates by `$reflection->getShortName()`, and registers parsed schemas under `components.schemas`.
    - Attaches `MiddlewareDiscovery::getSecuritySchemes()` under `components.securitySchemes` when non-empty.
+   - Merges configured `openapi.components.schemas` and `securitySchemes` into the same discovery result used by
+     OpenAPI and Postman. Explicit definitions win collisions with a warning. Invalid component names and
+     unresolved local component references are reported. Valid recursive references remain in the schema.
 
 #### AsyncAPI Discovery Flow (`discoverAsyncApi()`)
 
@@ -78,7 +82,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
   - Iterates `$router->getRoutes()->getRoutes()`, skipping fallback routes and routes matching `api-spec.route_blocklist` via `Str::is()` (recording a `'routes'` warning on blocklist matches).
   - Resolves `Controller@method` strings or invokable controller classes implementing `__invoke` (logging a warning and skipping closures or invalid actions).
   - Excludes routes whose controller class or method carries `#[ExcludeRoute]`.
-  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[QueryParameter]`, or `#[Response]`).
+  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`).
   - Strips `HEAD` from route HTTP methods; maps CRUD semantics (`index` -> `200` collection, `store` -> `201`, `destroy` -> `204`, default -> `200`).
   - Extracts path parameters with PHP parameter type mapping (`int` -> `integer`, `float` -> `number`, `bool` -> `boolean`, default `string`) and `route->wheres` regex patterns.
   - Detects `FormRequest` parameter classes, `JsonResource`/`ResourceCollection` return types (including `ReflectionUnionType`), gathered middleware, PHPDoc summary/description/`@deprecated`, and `#[Operation]` overrides.
@@ -92,7 +96,15 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
     - Wildcard `'*'` child segments produce `'array'` schemas whose `items` schema is built recursively from the `'*'` subtree, with parent-level constraints applied to the array schema.
   - Processes leaf fields sequentially:
     1. `resolveBaseType()`: Maps `Rule::enum(...)` via `extractEnumData()` (`'integer'` for `int`-backed `BackedEnum`, `'string'` for string-backed `BackedEnum` or `UnitEnum`), and string rules `string`, `integer`, `numeric`, `boolean`, `array` (`items: new stdClass()`), `file`/`image` (`binary`), `date`, `email`, `url` (`uri`), `uuid`, `ip` (`ipv4`), `json` (`object`), `digits:`. Defaults to `'string'`.
-    2. `applyConstraints()`: Maps `Rule::in(...)` (`extractInValues()` extracting scalar values, `BackedEnum::$value`, or `UnitEnum::$name`) and `Rule::enum(...)` (`extractEnumData()` reflecting `type`, `only`, and `except` filters on `$enumClass::cases()`) to `enum`; applies string rules `min:`, `max:`, `between:` (to `minLength`/`maxLength`, `minItems`/`maxItems`, or `minimum`/`maximum`), `in:`, `regex:` (`pattern`), `confirmed` (`x-confirmed: true`), and `digits:N` (`pattern: ^\d{N}$`). Marks fields `required` when `'required'` is present without `'nullable'`.
+    2. `applyConstraints()`: Maps `Rule::in(...)` (`extractInValues()` extracting scalar values, `BackedEnum::$value`, or `UnitEnum::$name`) and `Rule::enum(...)` (`extractEnumData()` reflecting `type`, `only`, and `except` filters on `$enumClass::cases()`) to `enum`; applies string rules `min:`, `max:`, `between:` (to `minLength`/`maxLength`, `minItems`/`maxItems`, or `minimum`/`maximum`), `in:`, `regex:` (`pattern`), `confirmed` (`x-confirmed: true`), and `digits:N` (`pattern: ^\d{N}$`). Marks fields `required` when `'required'` is present without `'sometimes'`.
+    3. Applies `nullable` to scalar, object, and array schemas, including enum values. An unconditional or `sometimes`-guarded `required` rule rejects null even when `nullable` is also present.
+    4. `parseRegexPattern()` validates PCRE syntax, removes delimiters, and reports invalid patterns, modifiers,
+       and detected PCRE-specific constructs. Detection is conservative and does not prove full compatibility
+       with every OpenAPI consumer's regular-expression engine. Use array rules for patterns containing `|`.
+    5. `size` supplies equal type-specific bounds, with `x-laravel-size-kb` for file uploads. Sibling
+       `required_if` rules add `if`/`then` schemas on the containing object, including wildcard array items.
+       Cross-object conditions, conditions on wildcard values, and `Rule::requiredIf` objects produce warnings.
+       Numeric-string comparison uses explicit candidate values and cannot reproduce every loose comparison.
 
 - **[`ModelDiscovery`](../src/Discovery/ModelDiscovery.php)**:
   - Memoizes discovered schemas in `$discovered` per class name; skips non-`Model` and abstract classes; instantiates via `newInstanceWithoutConstructor()`.
@@ -137,13 +149,13 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 - **[`OpenApiSpec`](../src/Schema/OpenApi/OpenApiSpec.php)**: Combines `config('api-spec.openapi')`, `app.name`, `app.url`, and `DiscoveryEngine::discoverOpenApi()`. Resolves `null` server URLs to `app.url`, uses `new stdClass()` when `paths` is empty, and includes `components`, `tags`, and `security` only when non-empty.
 - **[`AsyncApiSpec`](../src/Schema/AsyncApi/AsyncApiSpec.php)**: Combines `config('api-spec.asyncapi')`, `app.name`, and `DiscoveryEngine::discoverAsyncApi()`, emitting `asyncapi`, `info`, and optional `id`, `defaultContentType`, `servers`, `channels`, and `operations`.
-- **[`PostmanCollection`](../src/Schema/Postman/PostmanCollection.php)**: Consumes `DiscoveryEngine::discoverOpenApi()`, groups requests into folders by first operation tag (`'default'` fallback), converts `{param}` / `{param?}` segments to `:param` variables, maps query parameters, maps operation `security` requirements against `components.securitySchemes` into `request['auth']` (`http` `bearer` -> `bearer` with `{{bearer_token}}`, `http` `basic` -> `basic` with `{{username}}`/`{{password}}`, `apiKey` -> `apikey` with `key`/`{{api_key}}`/`in`, `oauth2` -> `bearer` with `{{oauth_token}}`), generates flat JSON request body examples (`generateExample()`), and resolves the `base_url` collection variable from `app.url`.
+- **[`PostmanCollection`](../src/Schema/Postman/PostmanCollection.php)**: Consumes `DiscoveryEngine::discoverOpenApi()`, groups requests into folders by first operation tag (`'default'` fallback), converts `{param}` / `{param?}` segments to `:param` variables, maps query parameters, maps operation `security` requirements against `components.securitySchemes` into `request['auth']` (`http` `bearer` -> `bearer` with `{{bearer_token}}`, `http` `basic` -> `basic` with `{{username}}`/`{{password}}`, `apiKey` -> `apikey` with `key`/`{{api_key}}`/`in`, `oauth2` -> `bearer` with `{{oauth_token}}`), generates JSON request body examples with local schema references (`generateExample()`), and resolves the `base_url` collection variable from `app.url`.
 
 ### Formatters & Contract
 
 - **[`SpecFormatterInterface`](../src/Contracts/SpecFormatterInterface.php)**: Defines `format(array $spec): string`, `getContentType(): string`, and `getFileExtension(): string`.
 - **[`JsonFormatter`](../src/Formatters/JsonFormatter.php)**: Encodes with `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR` (`.json`, `application/json`).
-- **[`YamlFormatter`](../src/Formatters/YamlFormatter.php)**: Dumps via `Symfony\Component\Yaml\Yaml::dump()` with `Yaml::DUMP_OBJECT_AS_MAP | Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE` (`.yaml`, `application/x-yaml`).
+- **[`YamlFormatter`](../src/Formatters/YamlFormatter.php)**: Dumps via `Symfony\Component\Yaml\Yaml::dump()` with `Yaml::DUMP_OBJECT_AS_MAP`, `Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE`, and `Yaml::DUMP_NUMERIC_KEY_AS_STRING`. Numeric map keys are quoted while sequences remain sequences (`.yaml`, `application/x-yaml`).
 
 ---
 
@@ -155,9 +167,11 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 ### Attributes (`src/Attributes/`)
 
-- [`Operation`](../src/Attributes/Operation.php) (`TARGET_METHOD`): Overrides `id`, `tags`, and `deprecated`.
+- [`Operation`](../src/Attributes/Operation.php) (`TARGET_METHOD`): Overrides `id`, `tags`, `deprecated`, and operation security requirements.
 - [`QueryParameter`](../src/Attributes/QueryParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI query parameters and builds parameter/schema arrays via `toParameter()` and `toSchema()`.
-- [`Response`](../src/Attributes/Response.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares explicit status responses with `description`, `resource`, `schema`, or `schemaOverride`.
+- [`HeaderParameter`](../src/Attributes/HeaderParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI request headers using the query parameter schema fields. Postman serializes header examples in simple style.
+- [`RequestBody`](../src/Attributes/RequestBody.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares media types and schemas for an explicit request body, including composed schemas and schema references.
+- [`Response`](../src/Attributes/Response.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares explicit status responses with `description`, `resource`, `schema`, `schemaOverride`, and status-specific `headers`.
 - [`ExcludeRoute`](../src/Attributes/ExcludeRoute.php) (`TARGET_METHOD | TARGET_CLASS`): Excludes a controller class or action method from discovery.
 - [`AsyncApiChannel`](../src/Attributes/AsyncApiChannel.php) (`TARGET_CLASS | TARGET_METHOD | IS_REPEATABLE`): Declares an explicit AsyncAPI channel (`address`, `action`, `description`, `messageSchema`).
 
@@ -179,5 +193,5 @@ Each command resolves `DiscoveryEngine` via method injection, creates missing pa
 - **Closure Routes**: `RouteDiscovery` skips closure routes and non-class actions, emitting a warning.
 - **`FormRequestDiscovery` Instantiation**: Invokes `rules()` via container resolution or `newInstanceWithoutConstructor()`; `rules()` implementations depending on uninitialized state or live request inputs may throw and fall back to a warning.
 - **`ModelDiscovery` Scope**: Reads database schema columns (with `$fillable` + `id` + timestamps fallback) and casts; it does not traverse Eloquent relationship methods.
-- **Component Schema Keying**: `DiscoveryEngine` keys `components.schemas` by class short name, so identically named classes in different namespaces overwrite or deduplicate by short name; `ResourceCollection` subclasses are always inlined per endpoint.
-- **`PostmanCollection` Body Examples**: `generateExample()` builds flat property examples and does not dereference `$ref` pointers.
+- **Component Schema Keying**: `DiscoveryEngine` keys discovered schemas by class short name. Name collisions produce a warning and the first discovered definition is retained. `ResourceCollection` subclasses are always inlined per endpoint.
+- **`PostmanCollection` Body Examples**: Local schema references are resolved recursively. Cyclic optional properties are omitted, nullable references can become null, and required cycles that cannot produce a finite example cause a warning and omit the body example.

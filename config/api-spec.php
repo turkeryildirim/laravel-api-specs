@@ -24,6 +24,10 @@ return [
         ],
         'tags' => [],
         'security' => [],
+        'components' => [
+            'schemas' => [],
+            'securitySchemes' => [],
+        ],
     ],
 
     'asyncapi' => [

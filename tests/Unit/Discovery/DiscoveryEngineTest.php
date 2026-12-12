@@ -29,6 +29,47 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 final class DiscoveryEngineTest extends TestCase
 {
     #[Test]
+    public function itMergesConfiguredComponentsAndReportsConflictsAndInvalidReferences(): void
+    {
+        config(['api-spec.openapi.components' => [
+            'schemas' => [
+                'ItemResource' => ['type' => 'string'],
+                'Node' => ['type' => 'object', 'properties' => [
+                    'next' => ['$ref' => '#/components/schemas/Node'],
+                    'missing' => ['$ref' => '#/components/schemas/Missing'],
+                ]],
+                'bad/name' => ['type' => 'string'],
+            ],
+            'securitySchemes' => ['customKey' => ['type' => 'apiKey', 'in' => 'header', 'name' => 'X-Key']],
+        ]]);
+        $router = $this->app->make(Registrar::class);
+        $router->get('/item/{id}', [ItemController::class, 'show']);
+        $report = new DiscoveryReport();
+        $engine = new DiscoveryEngine(
+            $router,
+            autoDiscoveryEnabled: true,
+            scanConfig: ['models' => [], 'resources' => []],
+            report: $report,
+        );
+
+        $result = $engine->discoverOpenApi();
+
+        $this->assertSame(['type' => 'string'], $result['components']['schemas']['ItemResource']);
+        $this->assertArrayHasKey('Node', $result['components']['schemas']);
+        $this->assertArrayNotHasKey('bad/name', $result['components']['schemas']);
+        $this->assertArrayHasKey('customKey', $result['components']['securitySchemes']);
+        $componentWarnings = array_filter(
+            $report->getWarnings(),
+            static fn (array $warning): bool => $warning['category'] === 'components',
+        );
+        $this->assertEqualsCanonicalizing([
+            'Configured component overrides schemas/ItemResource',
+            'Invalid component name: bad/name',
+            'Unresolved component reference: #/components/schemas/Missing',
+        ], array_column($componentWarnings, 'message'));
+    }
+
+    #[Test]
     public function itDiscoversOpenApiFromRealRoutesModelsResourcesAndMiddleware(): void
     {
         /** @var Router $router */

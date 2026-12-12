@@ -41,7 +41,14 @@ class OpenApiSpec
         $spec['paths'] = $discovered['paths'] !== [] ? $discovered['paths'] : new stdClass();
 
         if ($discovered['components'] !== []) {
-            $spec['components'] = $discovered['components'];
+            /** @var array<string, mixed> $components */
+            $components = $discovered['components'];
+            foreach ($components as $category => $entries) {
+                if (is_array($entries) && $entries !== [] && array_is_list($entries)) {
+                    $components[$category] = (object) $entries;
+                }
+            }
+            $spec['components'] = $components;
         }
 
         $tags = $config['tags'] ?? [];
@@ -49,9 +56,12 @@ class OpenApiSpec
             $spec['tags'] = $tags;
         }
 
-        $security = $config['security'] ?? [];
+        $security = $discovered['security'] ?? $config['security'] ?? [];
         if (is_array($security) && $security !== []) {
-            $spec['security'] = $security;
+            $spec['security'] = array_map(
+                static fn (mixed $item): mixed => $item === [] ? new stdClass() : $item,
+                $security,
+            );
         }
 
         return $spec;

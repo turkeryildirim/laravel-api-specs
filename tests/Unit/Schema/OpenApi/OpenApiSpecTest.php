@@ -16,6 +16,23 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 final class OpenApiSpecTest extends TestCase
 {
     #[Test]
+    public function itSerializesNumericComponentNamesAsObjectKeys(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => [],
+            'components' => ['schemas' => [0 => ['type' => 'string']]],
+        ]);
+
+        $spec = (new OpenApiSpec($engine))->build();
+        $encoded = json_encode($spec, JSON_THROW_ON_ERROR);
+        $decoded = json_decode($encoded, false, 512, JSON_THROW_ON_ERROR);
+
+        $this->assertInstanceOf(stdClass::class, $decoded->components->schemas);
+        $this->assertSame('string', $decoded->components->schemas->{'0'}->type);
+    }
+
+    #[Test]
     public function itBuildsDefaultOpenApi31StructureWithAppNameAndAppUrl(): void
     {
         config([

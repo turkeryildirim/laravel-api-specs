@@ -9,6 +9,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rules\Enum;
 use Illuminate\Validation\Rules\In;
+use Illuminate\Validation\Rules\RequiredIf;
 use Illuminate\Validation\ValidationException;
 use ReflectionClass;
 use ReflectionEnum;
@@ -112,7 +113,8 @@ class FormRequestDiscovery
 
     /**
      * @param array<int|string, mixed> $rules
-     * @return array{type: string, properties: array<string, array<string, mixed>>, required?: list<string>}
+     * @return array{type: string, properties: array<string, array<string, mixed>>, required?: list<string>,
+     *     allOf?: list<array<string, mixed>>}
      */
     private function parseRules(array $rules): array
     {
@@ -132,7 +134,7 @@ class FormRequestDiscovery
             ARRAY_FILTER_USE_KEY,
         );
 
-        return $this->buildObjectSchema($namedChildren);
+        return $this->buildObjectSchema($namedChildren, []);
     }
 
     /**
@@ -179,15 +181,17 @@ class FormRequestDiscovery
 
     /**
      * @param array<string, array<string, mixed>> $namedChildren
-     * @return array{type: string, properties: array<string, array<string, mixed>>, required?: list<string>}
+     * @param list<string> $path
+     * @return array{type: string, properties: array<string, array<string, mixed>>, required?: list<string>,
+     *     allOf?: list<array<string, mixed>>}
      */
-    private function buildObjectSchema(array $namedChildren): array
+    private function buildObjectSchema(array $namedChildren, array $path): array
     {
         $properties = [];
         $required = [];
 
         foreach ($namedChildren as $name => $childNode) {
-            $properties[$name] = $this->buildNodeSchema($childNode);
+            $properties[$name] = $this->buildNodeSchema($childNode, [...$path, (string) $name]);
             $childRules = $childNode['rules'] ?? null;
 
             if ($childRules instanceof Collection && $this->isFieldRequired($childRules)) {
@@ -204,14 +208,101 @@ class FormRequestDiscovery
             $schema['required'] = $required;
         }
 
+        $conditions = $this->buildConditionalRules($namedChildren, $path);
+        if ($conditions !== []) {
+            $schema['allOf'] = $conditions;
+        }
+
         return $schema;
     }
 
     /**
+     * @param array<string, array<string, mixed>> $children
+     * @param list<string> $path
+     * @return list<array<string, mixed>>
+     */
+    private function buildConditionalRules(array $children, array $path): array
+    {
+        $conditions = [];
+        foreach ($children as $name => $node) {
+            $rules = $node['rules'] ?? null;
+            if (!$rules instanceof Collection) {
+                continue;
+            }
+            foreach ($rules as $rule) {
+                if ($rule instanceof RequiredIf) {
+                    $this->report->addWarning('form_request', "Cannot statically resolve Rule::requiredIf for $name");
+                    continue;
+                }
+                if (!is_string($rule) || !str_starts_with($rule, 'required_if:')) {
+                    continue;
+                }
+
+                $parameters = str_getcsv(substr($rule, 12), escape: '\\');
+                $trigger = array_shift($parameters);
+                $triggerPath = is_string($trigger) ? explode('.', $trigger) : [];
+                $triggerName = array_pop($triggerPath);
+                if (
+                    $triggerName === null || $triggerName === '' || $triggerPath !== $path || $parameters === []
+                    || in_array(null, $parameters, true)
+                ) {
+                    $this->report->addWarning('form_request', "Unsupported required_if rule for $name: $rule");
+                    continue;
+                }
+
+                $values = [];
+                foreach ($parameters as $parameter) {
+                    if (!in_array($parameter, $values, true)) {
+                        $values[] = $parameter;
+                    }
+                    $typedValue = $parameter;
+                    if (is_numeric($parameter) && is_finite((float) $parameter)) {
+                        $typedValue = (float) $parameter;
+                    } elseif ($parameter === 'true' || $parameter === 'false') {
+                        $typedValue = $parameter === 'true';
+                    } elseif (strtolower($parameter) === 'null') {
+                        $typedValue = null;
+                    }
+                    if (!in_array($typedValue, $values, true)) {
+                        $values[] = $typedValue;
+                    }
+                }
+
+                $then = [
+                    'properties' => [
+                        $name => [
+                            'not' => [
+                                'anyOf' => [
+                                    ['enum' => [null, [], new stdClass()]],
+                                    ['type' => 'string', 'pattern' => '^[ \\t\\n\\r\\u0000\\u000b]*$'],
+                                ],
+                            ],
+                        ],
+                    ],
+                ];
+                if (!$rules->contains(static fn (string|object $item): bool => $item === 'sometimes')) {
+                    $then['required'] = [(string) $name];
+                }
+
+                $conditions[] = [
+                    'if' => [
+                        'required' => [$triggerName],
+                        'properties' => [$triggerName => ['enum' => $values]],
+                    ],
+                    'then' => $then,
+                ];
+            }
+        }
+
+        return $conditions;
+    }
+
+    /**
      * @param array<string, mixed> $node
+     * @param list<string> $path
      * @return array<string, mixed>
      */
-    private function buildNodeSchema(array $node): array
+    private function buildNodeSchema(array $node, array $path): array
     {
         /** @var array<string, array<string, mixed>> $children */
         $children = is_array($node['children'] ?? null) ? $node['children'] : [];
@@ -221,18 +312,31 @@ class FormRequestDiscovery
             ARRAY_FILTER_USE_KEY,
         );
 
-        if ($namedChildren !== []) {
-            return $this->buildObjectSchema($namedChildren);
+        $rules = $node['rules'] instanceof Collection ? $node['rules'] : collect();
+
+        if (end($path) === '*') {
+            foreach ($rules as $rule) {
+                if ($rule instanceof RequiredIf || (is_string($rule) && str_starts_with($rule, 'required_if:'))) {
+                    $this->report->addWarning('form_request', 'Cannot map required_if on a wildcard array item');
+                }
+            }
         }
 
-        $rules = $node['rules'] instanceof Collection ? $node['rules'] : collect();
+        if ($namedChildren !== []) {
+            $schema = $this->buildObjectSchema($namedChildren, $path);
+            $this->applyConstraints($schema, $rules);
+            $this->applyNullable($schema, $rules);
+
+            return $schema;
+        }
 
         if (isset($children['*'])) {
             $schema = [
                 'type' => 'array',
-                'items' => $this->buildNodeSchema($children['*']),
+                'items' => $this->buildNodeSchema($children['*'], [...$path, '*']),
             ];
             $this->applyConstraints($schema, $rules);
+            $this->applyNullable($schema, $rules);
 
             return $schema;
         }
@@ -245,10 +349,8 @@ class FormRequestDiscovery
      */
     private function isFieldRequired(Collection $rules): bool
     {
-        $isNullable = $rules->contains(static fn (string|object $rule): bool => $rule === 'nullable');
-        $isRequired = $rules->contains(static fn (string|object $rule): bool => $rule === 'required');
-
-        return $isRequired && !$isNullable;
+        return $rules->contains(static fn (string|object $rule): bool => $rule === 'required')
+            && !$rules->contains(static fn (string|object $rule): bool => $rule === 'sometimes');
     }
 
     /**
@@ -282,8 +384,31 @@ class FormRequestDiscovery
         }
 
         $this->applyConstraints($prop, $rules);
+        $this->applyNullable($prop, $rules);
 
         return $prop;
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     * @param Collection<int, string|object> $rules
+     */
+    private function applyNullable(array &$schema, Collection $rules): void
+    {
+        if (
+            !$rules->contains(static fn (string|object $rule): bool => $rule === 'nullable')
+            || $rules->contains(static fn (string|object $rule): bool => $rule === 'required')
+        ) {
+            return;
+        }
+
+        if (is_string($schema['type'] ?? null)) {
+            $schema['type'] = [$schema['type'], 'null'];
+        }
+
+        if (isset($schema['enum']) && is_array($schema['enum']) && !in_array(null, $schema['enum'], true)) {
+            $schema['enum'][] = null;
+        }
     }
 
     /**
@@ -382,12 +507,23 @@ class FormRequestDiscovery
                 $this->applyBoundConstraint($prop, $type, 'max', $m[2]);
             }
 
+            if (str_starts_with($rule, 'size:')) {
+                if ($rules->contains(static fn (string|object $item): bool => $item === 'json')) {
+                    $this->report->addWarning('form_request', "Cannot map size for json string: $rule");
+                    continue;
+                }
+                $this->applySizeConstraint($prop, $type, substr($rule, 5));
+            }
+
             if (preg_match('/^in:(.+)$/', $rule, $m)) {
                 $prop['enum'] = array_map('trim', explode(',', $m[1]));
             }
 
             if (preg_match('/^regex:(.+)$/', $rule, $m)) {
-                $prop['pattern'] = $m[1];
+                $pattern = $this->parseRegexPattern($m[1]);
+                if ($pattern !== null) {
+                    $prop['pattern'] = $pattern;
+                }
             }
 
             if (str_starts_with($rule, 'confirmed')) {
@@ -399,6 +535,98 @@ class FormRequestDiscovery
                 $prop['pattern'] = '^\d{' . substr($rule, 7) . '}$';
             }
         }
+    }
+
+    /**
+     * @param array<string, mixed> $prop
+     */
+    private function applySizeConstraint(array &$prop, string $type, string $rawValue): void
+    {
+        if (!is_numeric($rawValue) || !is_finite((float) $rawValue)) {
+            $this->report->addWarning('form_request', "Unsupported size rule: size:$rawValue");
+            return;
+        }
+
+        $value = (float) $rawValue;
+        if (($prop['format'] ?? null) === 'binary') {
+            $prop['x-laravel-size-kb'] = $value;
+            return;
+        }
+
+        if ($type === 'string' || $type === 'array' || $type === 'object') {
+            if ($value < 0 || floor($value) !== $value || $value > PHP_INT_MAX) {
+                $prop['not'] = ['type' => $type];
+                return;
+            }
+        } elseif ($type !== 'integer' && $type !== 'number') {
+            $this->report->addWarning('form_request', "Unsupported size rule for $type: size:$rawValue");
+            return;
+        }
+
+        $normalizedValue = (string) $value;
+        $this->applyBoundConstraint($prop, $type, 'min', $normalizedValue);
+        $this->applyBoundConstraint($prop, $type, 'max', $normalizedValue);
+    }
+
+    private function parseRegexPattern(string $regex): ?string
+    {
+        $length = strlen($regex);
+        $open = $regex[0];
+        $pairs = ['(' => ')', '[' => ']', '{' => '}', '<' => '>'];
+        $close = $pairs[$open] ?? $open;
+
+        if (ctype_alnum($open) || ctype_space($open) || $open === '\\' || $length < 2) {
+            $this->report->addWarning('form_request', "Invalid regex rule: $regex");
+            return null;
+        }
+
+        $depth = 1;
+        $inClass = false;
+        $end = null;
+        for ($i = 1; $i < $length; $i++) {
+            $char = $regex[$i];
+            if ($char === '\\') {
+                $i++;
+                continue;
+            }
+            if ($open !== '[' && $char === '[') {
+                $inClass = true;
+            } elseif ($open !== '[' && $char === ']') {
+                $inClass = false;
+            }
+            if ($inClass) {
+                continue;
+            }
+            if ($open !== $close && $char === $open) {
+                $depth++;
+            } elseif ($char === $close && --$depth === 0) {
+                $end = $i;
+                break;
+            }
+        }
+
+        if ($end === null || @preg_match($regex, '') === false) {
+            $this->report->addWarning('form_request', "Invalid regex rule: $regex");
+            return null;
+        }
+
+        $pattern = substr($regex, 1, $end - 1);
+        $flags = substr($regex, $end + 1);
+        $scanPattern = preg_replace('/\\\\\\\\/', '', $pattern) ?? $pattern;
+        if (
+            $flags !== ''
+            || preg_match('/\(\?(?:[a-zA-Z-]|[|#(\x27>])|\(\*|\\\\[AaEeGhHKNRvVXZzQpP]/', $scanPattern) === 1
+            || preg_match('/(?:[*+?]|\{\d+(?:,\d*)?\})\+|\[\[:\^?[a-z]+:\]\]/i', $scanPattern) === 1
+        ) {
+            $this->report->addWarning('form_request', "Regex uses unsupported PCRE features: $regex");
+            return null;
+        }
+
+        if (!str_contains('()[]{}.^$*+?|\\', $close)) {
+            $pattern = str_replace('\\' . $close, $close, $pattern);
+        }
+
+        return $pattern;
     }
 
     /**
@@ -496,23 +724,23 @@ class FormRequestDiscovery
     private function applyBoundConstraint(array &$prop, string $type, string $bound, string $rawValue): void
     {
         $isMin = $bound === 'min';
-
-        if ($type === 'string') {
-            $prop[$isMin ? 'minLength' : 'maxLength'] = (int) $rawValue;
-
+        $key = match ($type) {
+            'string' => $isMin ? 'minLength' : 'maxLength',
+            'array' => $isMin ? 'minItems' : 'maxItems',
+            'object' => $isMin ? 'minProperties' : 'maxProperties',
+            'integer', 'number' => $isMin ? 'minimum' : 'maximum',
+            default => null,
+        };
+        if ($key === null) {
             return;
         }
-
-        if ($type === 'array') {
-            $prop[$isMin ? 'minItems' : 'maxItems'] = (int) $rawValue;
-
-            return;
+        $value = ($type === 'integer' || $type === 'number') && str_contains($rawValue, '.')
+            ? (float) $rawValue
+            : (int) $rawValue;
+        $existing = $prop[$key] ?? null;
+        if (is_int($existing) || is_float($existing)) {
+            $value = $isMin ? max($existing, $value) : min($existing, $value);
         }
-
-        if ($type === 'integer' || $type === 'number') {
-            $prop[$isMin ? 'minimum' : 'maximum'] = str_contains($rawValue, '.')
-                ? (float) $rawValue
-                : (int) $rawValue;
-        }
+        $prop[$key] = $value;
     }
 }

@@ -16,7 +16,7 @@ The inline PHP step inspects commits since the latest `v*` tag (`git tag -l "v*"
 
 ## CI Matrix Verification (`.github/workflows/ci.yml`)
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on `push` and `pull_request` for `main`, `master`, and `dev`:
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs when a pull request targeting `main` is opened, reopened, or updated with new commits.
 
 - **Matrix (`fail-fast: false`, `ubuntu-latest`)**:
   - PHP: `'8.2'`, `'8.3'`, `'8.4'`, `'8.5'`

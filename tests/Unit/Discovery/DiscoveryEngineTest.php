@@ -58,11 +58,15 @@ final class DiscoveryEngineTest extends TestCase
         $this->assertArrayHasKey('Node', $result['components']['schemas']);
         $this->assertArrayNotHasKey('bad/name', $result['components']['schemas']);
         $this->assertArrayHasKey('customKey', $result['components']['securitySchemes']);
-        $messages = array_column($report->getWarnings(), 'message');
-        $this->assertCount(3, $messages, implode(' | ', $messages));
-        $this->assertStringContainsString('overrides', $messages[0]);
-        $this->assertStringContainsString('Invalid component name', $messages[1]);
-        $this->assertStringContainsString('Missing', $messages[2]);
+        $componentWarnings = array_filter(
+            $report->getWarnings(),
+            static fn (array $warning): bool => $warning['category'] === 'components',
+        );
+        $this->assertEqualsCanonicalizing([
+            'Configured component overrides schemas/ItemResource',
+            'Invalid component name: bad/name',
+            'Unresolved component reference: #/components/schemas/Missing',
+        ], array_column($componentWarnings, 'message'));
     }
 
     #[Test]

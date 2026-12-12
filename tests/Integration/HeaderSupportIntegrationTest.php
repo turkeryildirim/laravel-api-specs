@@ -36,7 +36,16 @@ final class HeaderSupportIntegrationTest extends TestCase
         $this->assertInstanceOf(\stdClass::class, $numericHeaders);
         $this->assertSame('string', $numericHeaders->{'0'}->schema->type);
         $this->assertSame('X-Only', $openApi['paths']['/api/header-only']['get']['parameters'][0]['name']);
-        $this->assertCount(4, $engine->getReport()->getWarnings());
+        $headerWarnings = array_filter(
+            $engine->getReport()->getWarnings(),
+            static fn (array $warning): bool => $warning['category'] === 'headers',
+        );
+        $this->assertEqualsCanonicalizing([
+            'Duplicate request header: x-retry',
+            'Invalid or reserved request header: Authorization',
+            'Duplicate response header: x-ratelimit',
+            'Invalid or reserved response header: Content-Type',
+        ], array_column($headerWarnings, 'message'));
 
         $collection = (new PostmanCollection($engine))->build();
         $headers = $collection['item'][0]['item'][0]['request']['header'];

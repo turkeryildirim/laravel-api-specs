@@ -42,7 +42,11 @@ final class SecurityRequirementsIntegrationTest extends TestCase
         $this->assertInstanceOf(\stdClass::class, $paths['/security/anonymous']['get']['security'][0]);
         $this->assertArrayNotHasKey('security', $paths['/security/inherited']['get']);
         $this->assertSame([['bearer' => []]], $spec['security']);
-        $this->assertStringContainsString('missing', $engine->getReport()->getWarnings()[0]['message']);
+        $securityWarnings = array_filter(
+            $engine->getReport()->getWarnings(),
+            static fn (array $warning): bool => $warning['category'] === 'security',
+        );
+        $this->assertSame(['Unknown security scheme: missing'], array_column($securityWarnings, 'message'));
 
         $collection = (new PostmanCollection($engine))->build();
         $items = $collection['item'][0]['item'];

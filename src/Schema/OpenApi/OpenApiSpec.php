@@ -51,8 +51,8 @@ class OpenApiSpec
             $spec['components'] = $components;
         }
 
-        $tags = $config['tags'] ?? [];
-        if (is_array($tags) && $tags !== []) {
+        $tags = $this->resolveRootTags($config['tags'] ?? [], $discovered['paths']);
+        if ($tags !== []) {
             $spec['tags'] = $tags;
         }
 
@@ -65,6 +65,47 @@ class OpenApiSpec
         }
 
         return $spec;
+    }
+
+    /**
+     * Config tags first (verbatim), then operation tags not yet declared, in first-appearance order.
+     *
+     * @return list<mixed>
+     */
+    private function resolveRootTags(mixed $configTags, mixed $paths): array
+    {
+        $tags = is_array($configTags) ? array_values($configTags) : [];
+
+        $declared = [];
+        foreach ($tags as $tag) {
+            if (is_array($tag) && is_string($tag['name'] ?? null)) {
+                $declared[$tag['name']] = true;
+            }
+        }
+
+        if (!is_array($paths)) {
+            return $tags;
+        }
+
+        foreach ($paths as $pathItem) {
+            if (!is_array($pathItem)) {
+                continue;
+            }
+            foreach ($pathItem as $operation) {
+                $operationTags = is_array($operation) ? ($operation['tags'] ?? null) : null;
+                if (!is_array($operationTags)) {
+                    continue;
+                }
+                foreach ($operationTags as $name) {
+                    if (is_string($name) && $name !== '' && !isset($declared[$name])) {
+                        $declared[$name] = true;
+                        $tags[] = ['name' => $name];
+                    }
+                }
+            }
+        }
+
+        return $tags;
     }
 
     /**

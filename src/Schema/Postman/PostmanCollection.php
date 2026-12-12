@@ -164,10 +164,14 @@ class PostmanCollection
         }
 
         if ($pathParams !== []) {
-            $url['variable'] = array_map(static fn (array $p): array => [
-                'key' => $p['name'] ?? '',
-                'value' => '',
-            ], $pathParams);
+            $url['variable'] = array_map(static function (array $p): array {
+                $variable = ['key' => $p['name'] ?? '', 'value' => ''];
+                if (is_string($p['description'] ?? null) && $p['description'] !== '') {
+                    $variable['description'] = $p['description'];
+                }
+
+                return $variable;
+            }, $pathParams);
         }
 
         $name = $operation['summary'] ?? $operation['operationId'] ?? $uri;

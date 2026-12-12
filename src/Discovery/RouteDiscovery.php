@@ -17,6 +17,7 @@ use Throwable;
 use Turker\LaravelApiSpecs\Attributes\ExcludeRoute;
 use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
 use Turker\LaravelApiSpecs\Attributes\Operation as OperationAttribute;
+use Turker\LaravelApiSpecs\Attributes\PathParameter;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
 use Turker\LaravelApiSpecs\Attributes\RequestBody;
 use Turker\LaravelApiSpecs\Attributes\Response;
@@ -24,6 +25,13 @@ use Turker\LaravelApiSpecs\Report\DiscoveryReport;
 
 class RouteDiscovery
 {
+    /**
+     * Warnings already emitted, so a method shared by several routes does not repeat them.
+     *
+     * @var array<string, true>
+     */
+    private array $emittedAttributeWarnings = [];
+
     /**
      * @param array<int|string, mixed>|null $blocklist
      */
@@ -196,6 +204,8 @@ class RouteDiscovery
     {
         $params = [];
         $uriParams = $route->parameterNames();
+        $attributes = $this->collectPathParameterAttributes($route, $reflection);
+        $docDescriptions = $this->extractParamDescriptions($reflection->getDocComment() ?: null);
 
         foreach ($uriParams as $paramName) {
             if (!is_string($paramName)) {
@@ -226,15 +236,102 @@ class RouteDiscovery
                 $schema['pattern'] = $pattern;
             }
 
-            $params[] = [
+            $attribute = $attributes[$cleanName] ?? null;
+            if ($attribute !== null) {
+                $schema = array_merge($schema, $attribute->schemaOverrides());
+            }
+
+            $param = [
                 'name' => $cleanName,
                 'in' => 'path',
                 'required' => !$optional,
                 'schema' => $schema,
             ];
+
+            $description = $attribute->description ?? $docDescriptions[$cleanName] ?? null;
+            if ($description !== null && trim($description) !== '') {
+                $param['description'] = trim($description);
+            }
+
+            $params[] = $param;
         }
 
         return $params;
+    }
+
+    /**
+     * @return array<string, PathParameter>
+     */
+    private function collectPathParameterAttributes(Route $route, ReflectionMethod $reflection): array
+    {
+        $placeholders = array_map(
+            static fn (mixed $name): string => rtrim((string) $name, '?'),
+            $route->parameterNames(),
+        );
+
+        $attributes = [];
+        foreach ($reflection->getAttributes(PathParameter::class) as $reflectionAttribute) {
+            $attribute = $reflectionAttribute->newInstance();
+            if (!in_array($attribute->name, $placeholders, true)) {
+                $this->warnOnce(
+                    "unknown|{$route->uri()}|{$reflection->class}::{$reflection->name}|{$attribute->name}",
+                    "#[PathParameter] \"{$attribute->name}\" matches no URI placeholder in {$route->uri()}",
+                );
+                continue;
+            }
+            if (isset($attributes[$attribute->name])) {
+                $this->warnOnce(
+                    "duplicate|{$reflection->class}::{$reflection->name}|{$attribute->name}",
+                    "Duplicate #[PathParameter] \"{$attribute->name}\" on {$reflection->class}::{$reflection->name}",
+                );
+                continue;
+            }
+            $attributes[$attribute->name] = $attribute;
+        }
+
+        return $attributes;
+    }
+
+    private function warnOnce(string $key, string $message): void
+    {
+        if (isset($this->emittedAttributeWarnings[$key])) {
+            return;
+        }
+
+        $this->emittedAttributeWarnings[$key] = true;
+        $this->report->addWarning('routes', $message);
+    }
+
+    /**
+     * Single-line `@param <type> $name <text>` descriptions keyed by parameter name.
+     *
+     * @return array<string, string>
+     */
+    private function extractParamDescriptions(?string $docComment): array
+    {
+        if ($docComment === null) {
+            return [];
+        }
+
+        $matches = [];
+        $docComment = str_replace(["\r\n", "\r"], "\n", $docComment);
+
+        preg_match_all(
+            '/^[ \t]*(?:\/\*\*)?[ \t]*\*?[ \t]*@param\b[^\r\n$]*?\$(\w+)[ \t]*([^\r\n]*)$/m',
+            $docComment,
+            $matches,
+            PREG_SET_ORDER,
+        );
+
+        $descriptions = [];
+        foreach ($matches as $match) {
+            $text = trim(preg_replace('/\*\/\s*$/', '', $match[2]) ?? '');
+            if ($text !== '' && !isset($descriptions[$match[1]])) {
+                $descriptions[$match[1]] = $text;
+            }
+        }
+
+        return $descriptions;
     }
 
     private function findFormRequest(ReflectionMethod $reflection): ?string
@@ -292,7 +389,12 @@ class RouteDiscovery
         if (preg_match('/\/\*\*\s*\*?\s*(.+?)(?:[\r\n\*]|\*\/)/', $docComment, $matches)) {
             $summary = trim($matches[1]);
             if ($summary !== '' && $summary !== '/') {
-                return $summary;
+                // A single trailing period is noise in a summary; ellipses stay intact.
+                if (str_ends_with($summary, '.') && !str_ends_with($summary, '..')) {
+                    $summary = rtrim(substr($summary, 0, -1));
+                }
+
+                return $summary !== '' ? $summary : null;
             }
         }
 
@@ -337,6 +439,7 @@ class RouteDiscovery
 
         return $reflection->getAttributes(OperationAttribute::class) !== []
             || $reflection->getAttributes(HeaderParameter::class) !== []
+            || $reflection->getAttributes(PathParameter::class) !== []
             || $reflection->getAttributes(QueryParameter::class) !== []
             || $reflection->getAttributes(RequestBody::class) !== []
             || $reflection->getAttributes(Response::class) !== [];

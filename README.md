@@ -132,7 +132,7 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 
 - **`auto_discovery = true` (default)**: Discovers all non-fallback, non-blocklisted controller routes and infers tags, `operationId`, `FormRequest` request bodies, `JsonResource` response schemas, Eloquent model schemas, middleware security schemes, and convention-based events/observers.
 - **`auto_discovery = false` (explicit mode)**:
-  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
+  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[PathParameter]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
   - **AsyncAPI**: Convention-based event and observer discovery is disabled, while `#[AsyncApiChannel]` attribute discovery **remains active in both `auto_discovery = true` and `auto_discovery = false` modes**.
 
 ### Routes, Path Parameters, Operation IDs & CRUD Semantics
@@ -140,9 +140,9 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 `RouteDiscovery` iterates over registered Laravel routes (skipping fallback routes, `route_blocklist` matches, closure/invalid actions, and methods/classes marked with `#[ExcludeRoute]`):
 
 - **Path parameters**: Extracted from route URI placeholders (`{id}`, `{slug?}` marks `required: false`). Parameter types are resolved from matching controller method parameter type hints (`int` -> `integer`, `float` -> `number`, `bool` -> `boolean`, otherwise `string`), and any `$route->wheres` regex constraints are attached as `schema.pattern`.
-- **Tags & `operationId`**: In auto-discovery mode, the default tag is the controller short name without `Controller` (e.g., `ProductController` -> `Product`). The base `operationId` uses `$route->getName()` if named, or `Tag.method` otherwise. Invokable controllers (`__invoke`) map to `Tag.invoke`.
+- **Tags & `operationId`**: In auto-discovery mode, the default tag is the controller short name without `Controller` (e.g., `ProductController` -> `Product`). The base `operationId` uses `$route->getName()` if named, or `Tag.method` otherwise. Invokable controllers (`__invoke`) map to `Tag.invoke`. Every tag used by an operation (auto-derived or set via `#[Operation(tags: ...)]`) is automatically declared in the root `tags` list as `{name: ...}`, in both discovery modes. Tags configured in `openapi.tags` are listed first, keep their order and extra fields (`description`, `externalDocs`), and take precedence over auto-declared entries with the same name. No `tags` key is emitted when there are none.
 - **Multi-method & duplicate `operationId` disambiguation**: When a single route responds to multiple HTTP methods (excluding `HEAD`), `DiscoveryEngine` appends the lowercase HTTP method (e.g., `Product.update.put`, `Product.update.patch`). Any remaining collisions across routes receive numeric suffixes (`.2`, `.3`, ...).
-- **PHPDoc metadata**: The first line of a controller method docblock becomes `summary`, subsequent non-tag lines become `description`, and `@deprecated` marks `deprecated: true`.
+- **PHPDoc metadata**: The first line of a controller method docblock becomes `summary`, subsequent non-tag lines become `description`, and `@deprecated` marks `deprecated: true`. A single trailing period is stripped from the summary (`List items.` -> `List items`; `...` is kept). `@param <type> $name Text` lines for a URI placeholder supply the path parameter `description` (single-line; `#[PathParameter]` takes precedence).
 - **CRUD status codes**: When no explicit `#[Response]` attribute is present, `index` defaults to `200`, `store` to `201`, `destroy` to `204` (`No content` with no response body), and other methods to `200`.
 
 ### FormRequest Two-Pass Rule Mapping
@@ -261,7 +261,80 @@ Additional validation constraints alongside `$ref` are reported when generating 
 
 ## PHP 8 Attributes Reference
 
-All attributes live in `Turker\LaravelApiSpecs\Attributes`.
+All attributes live in `Turker\LaravelApiSpecs\Attributes`. Each attribute fills or overrides what auto-discovery
+infers, and any one of them on a controller method also includes that route in explicit mode
+(`auto_discovery = false`).
+
+| Attribute | Target | Purpose |
+|---|---|---|
+| [`#[Operation]`](#operation) | Method | `operationId`, tags, deprecation, and security requirements |
+| [`#[QueryParameter]`](#queryparameter) | Method (repeatable) | Query string parameters |
+| [`#[PathParameter]`](#pathparameter) | Method (repeatable) | Descriptions and schema details for URI placeholders |
+| [`#[HeaderParameter]`](#headerparameter) | Method (repeatable) | Request headers |
+| [`#[RequestBody]`](#requestbody) | Method | Full request body, replacing the `FormRequest` inference |
+| [`#[Response]`](#response) | Method (repeatable) | Response status codes, schemas, and headers |
+| [`#[ExcludeRoute]`](#excluderoute) | Class or method | Removes routes from the generated specs |
+| [`#[AsyncApiChannel]`](#asyncapichannel) | Class or method (repeatable) | Explicit AsyncAPI channels |
+
+### PHPDoc Metadata
+
+Controller method docblocks are read without any attribute:
+
+```php
+/**
+ * Show a product.
+ *
+ * Returns the product with its variants and current price.
+ *
+ * @param string $product Product UUID.
+ * @deprecated Use the v2 endpoint.
+ */
+public function show(string $product): ProductResource
+{
+    // ...
+}
+```
+
+- The first line becomes `summary`, and a single trailing period is removed: `Show a product`.
+- The following non-tag lines become `description`.
+- `@deprecated` marks the operation `deprecated: true`.
+- `@param <type> $name Text` supplies the description of the path parameter with the same name. Only the first line
+  of the text is used, and `#[PathParameter(description: ...)]` takes precedence.
+
+### Complete Example
+
+```php
+use App\Http\Requests\UpdateProductRequest;
+use App\Http\Resources\ProductResource;
+use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
+use Turker\LaravelApiSpecs\Attributes\Operation;
+use Turker\LaravelApiSpecs\Attributes\PathParameter;
+use Turker\LaravelApiSpecs\Attributes\Response;
+
+class ProductController
+{
+    /**
+     * Update a product.
+     *
+     * Needs the X-Request-Id header.
+     */
+    #[Operation(id: 'products.update', tags: ['Catalog'], security: [['sanctum' => []]])]
+    #[PathParameter(name: 'product', description: 'Product UUID', format: 'uuid')]
+    #[HeaderParameter(name: 'X-Request-Id', required: true, description: 'Idempotency key', example: 'req-123')]
+    #[Response(status: 200, description: 'Updated product', resource: ProductResource::class)]
+    #[Response(status: 404, description: 'Product not found', schema: 'ErrorResponse')]
+    #[Response(status: 422, description: 'Validation failed', schema: 'ErrorResponse')]
+    public function update(UpdateProductRequest $request, string $product): ProductResource
+    {
+        // ...
+    }
+}
+```
+
+Here the request body still comes from `UpdateProductRequest`, and `ErrorResponse` must be defined in
+`openapi.components.schemas` (it is in the default config). The `sanctum` scheme is discovered from `auth:sanctum`
+middleware. `#[Response]` attributes replace the inferred responses,
+so list the success response as well.
 
 ### `#[Operation]`
 
@@ -297,11 +370,39 @@ public function index(): ProductCollection
 
 Parameters: `name`, `type = 'string'`, `format = null`, `description = null`, `required = false`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`, `example = null`.
 
+### `#[PathParameter]`
+
+Target: controller method (repeatable). Documents a URI placeholder (OpenAPI path parameter, Postman path variable). Values override what is inferred from the method's type hint and route `where()` constraints.
+
+```php
+use Turker\LaravelApiSpecs\Attributes\PathParameter;
+
+#[PathParameter(name: 'product', description: 'Product identifier', format: 'uuid')]
+public function show(string $product): ProductResource
+{
+    // ...
+}
+```
+
+Parameters: `name`, `description = null`, `type = null` (inferred type is kept when omitted), `format = null`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`, `example = null`. A name that matches no URI placeholder is ignored with a warning; for duplicate names the first wins with a warning. Without the attribute, a `@param` description from the method docblock is used. Descriptions are never invented.
+
 ### `#[HeaderParameter]`
 
 Target: controller method (repeatable). Declares an OpenAPI request header with the same parameters as
-`#[QueryParameter]`. For example, `#[HeaderParameter(name: 'X-Request-Id', required: true, example: 'abc')]`
-adds a required header and uses `abc` as its Postman example. Optional headers are disabled in Postman.
+`#[QueryParameter]`.
+
+```php
+use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
+
+#[HeaderParameter(name: 'X-Request-Id', required: true, description: 'Idempotency key', example: 'abc')]
+#[HeaderParameter(name: 'X-Locale', enum: ['en', 'tr'], description: 'Response language')]
+public function store(StoreOrderRequest $request): OrderResource
+{
+    // ...
+}
+```
+
+The first header is required and uses `abc` as its Postman example. Optional headers are disabled in Postman.
 Duplicate names are matched case-insensitively and the first definition is retained with a warning.
 `Accept`, `Content-Type`, and `Authorization` are reserved by OpenAPI and are reported and omitted.
 

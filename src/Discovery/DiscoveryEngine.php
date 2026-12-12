@@ -12,7 +12,10 @@ use ReflectionMethod;
 use stdClass;
 use Throwable;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
+use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
+use Turker\LaravelApiSpecs\Attributes\Operation;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
+use Turker\LaravelApiSpecs\Attributes\RequestBody;
 use Turker\LaravelApiSpecs\Attributes\Response as ResponseAttribute;
 use Turker\LaravelApiSpecs\Report\DiscoveryReport;
 
@@ -71,7 +74,8 @@ class DiscoveryEngine
     /**
      * @return array{
      *     paths: array<string, array<string, array<string, mixed>>>,
-     *     components: array<string, array<string, mixed>>
+     *     components: array<string, array<string, mixed>>,
+     *     security?: array<array-key, mixed>
      * }
      */
     public function discoverOpenApi(): array
@@ -85,10 +89,109 @@ class DiscoveryEngine
             $components['securitySchemes'] = $securitySchemes;
         }
 
+        $components = $this->mergeConfiguredComponents($components);
+        $this->checkComponentReferences($paths, $components);
+        $this->checkComponentReferences($components, $components);
+
+        try {
+            $rootSecurity = config('api-spec.openapi.security', []);
+        } catch (Throwable) {
+            $rootSecurity = [];
+        }
+        if (is_array($rootSecurity)) {
+            $rootSecurity = $this->normalizeSecurity($rootSecurity);
+            $this->checkSecurityRequirements($rootSecurity, $components);
+        } else {
+            $rootSecurity = [];
+        }
+        foreach ($paths as $methods) {
+            foreach ($methods as $operation) {
+                if (is_array($operation['security'] ?? null)) {
+                    $this->checkSecurityRequirements($operation['security'], $components);
+                }
+            }
+        }
+
         return [
             'paths' => $paths,
             'components' => $components,
+            'security' => $rootSecurity,
         ];
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $components
+     * @return array<string, array<string, mixed>>
+     */
+    private function mergeConfiguredComponents(array $components): array
+    {
+        try {
+            $configured = config('api-spec.openapi.components', []);
+        } catch (Throwable) {
+            return $components;
+        }
+        if (!is_array($configured)) {
+            $this->report->addWarning('components', 'Configured components must be an array');
+            return $components;
+        }
+
+        foreach ($configured as $category => $entries) {
+            if (!in_array($category, ['schemas', 'securitySchemes'], true) || !is_array($entries)) {
+                $this->report->addWarning('components', "Unsupported or invalid component category: $category");
+                continue;
+            }
+            foreach ($entries as $name => $definition) {
+                $name = (string) $name;
+                if (preg_match('/^[a-zA-Z0-9._-]+$/D', $name) !== 1) {
+                    $this->report->addWarning('components', "Invalid component name: $name");
+                    continue;
+                }
+                if (
+                    !is_array($definition) && !$definition instanceof stdClass
+                    && !($category === 'schemas' && is_bool($definition))
+                ) {
+                    $this->report->addWarning('components', "Invalid component definition: $category/$name");
+                    continue;
+                }
+                if (isset($components[$category][$name])) {
+                    $this->report->addWarning('components', "Configured component overrides $category/$name");
+                }
+                $components[$category][$name] = $definition;
+            }
+        }
+        return $components;
+    }
+
+    /**
+     * @param array<array-key, mixed> $node
+     * @param array<string, array<string, mixed>> $components
+     */
+    private function checkComponentReferences(array $node, array $components): void
+    {
+        $ref = $node['$ref'] ?? null;
+        if (is_string($ref) && str_starts_with($ref, '#/components/')) {
+            $segments = explode('/', rawurldecode(substr($ref, strlen('#/components/'))));
+            $current = $components;
+            foreach ($segments as $segment) {
+                $segment = str_replace(['~1', '~0'], ['/', '~'], $segment);
+                if ($current instanceof stdClass) {
+                    $current = (array) $current;
+                }
+                if (!is_array($current) || !array_key_exists($segment, $current)) {
+                    $this->report->addWarning('components', "Unresolved component reference: $ref");
+                    break;
+                }
+                $current = $current[$segment];
+            }
+        }
+        foreach ($node as $value) {
+            if ($value instanceof stdClass) {
+                $value = (array) $value;
+            }
+            if (is_array($value)) {
+                $this->checkComponentReferences($value, $components);
+            }
+        }
     }
 
     /**
@@ -261,7 +364,7 @@ class DiscoveryEngine
 
         $routeParams = is_array($routeInfo['parameters'] ?? null) ? $routeInfo['parameters'] : [];
         $queryParams = $this->extractQueryParams($routeInfo);
-        $allParams = array_merge($routeParams, $queryParams);
+        $allParams = array_merge($routeParams, $queryParams, $this->extractHeaderParams($routeInfo));
 
         if ($allParams !== []) {
             $operation['parameters'] = $allParams;
@@ -269,8 +372,13 @@ class DiscoveryEngine
 
         $formRequest = is_string($routeInfo['form_request'] ?? null) ? $routeInfo['form_request'] : null;
         $isBodyMethod = in_array($method, ['POST', 'PUT', 'PATCH'], true);
+        $explicitBody = $this->getRequestBody($routeInfo);
 
-        if ($this->autoDiscoveryEnabled && $isBodyMethod && $formRequest !== null && $formRequest !== '') {
+        if ($explicitBody !== null) {
+            if ($explicitBody !== []) {
+                $operation['requestBody'] = $explicitBody;
+            }
+        } elseif ($this->autoDiscoveryEnabled && $isBodyMethod && $formRequest !== null && $formRequest !== '') {
             $schema = $this->formRequestDiscovery->discover($formRequest);
             if ($schema !== null) {
                 $operation['requestBody'] = [
@@ -295,14 +403,106 @@ class DiscoveryEngine
         $operation['responses'] = $this->buildResponses($routeInfo, $method);
 
         $middleware = is_array($routeInfo['middleware'] ?? null) ? $routeInfo['middleware'] : [];
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        $operationAttributes = $reflection?->getAttributes(Operation::class) ?? [];
+        $explicitSecurity = $operationAttributes !== [] ? $operationAttributes[0]->newInstance()->security : null;
         $security = $this->autoDiscoveryEnabled
             ? $this->middlewareDiscovery->discoverSecurity($middleware)
             : [];
-        if ($security !== []) {
+        $operation = array_filter($operation, static fn (mixed $v): bool => $v !== null && $v !== []);
+        if ($explicitSecurity !== null) {
+            $operation['security'] = $this->normalizeSecurity($explicitSecurity);
+        } elseif ($security !== []) {
             $operation['security'] = $security;
         }
 
-        return array_filter($operation, static fn (mixed $v): bool => $v !== null && $v !== []);
+        return $operation;
+    }
+
+    /**
+     * @param array<array-key, mixed> $security
+     * @return array<array-key, mixed>
+     */
+    private function normalizeSecurity(array $security): array
+    {
+        if (!array_is_list($security)) {
+            $this->report->addWarning('security', 'Security requirements must be a list');
+            return $security;
+        }
+        return array_map(
+            static fn (mixed $item): mixed => is_array($item) && array_is_list($item) ? (object) $item : $item,
+            $security,
+        );
+    }
+
+    /**
+     * @param array<array-key, mixed> $security
+     * @param array<string, array<string, mixed>> $components
+     */
+    private function checkSecurityRequirements(array $security, array $components): void
+    {
+        $schemes = $components['securitySchemes'] ?? [];
+        foreach ($security as $requirement) {
+            if ($requirement instanceof stdClass) {
+                $requirement = (array) $requirement;
+            }
+            if (!is_array($requirement)) {
+                $this->report->addWarning('security', 'Invalid security requirement');
+                continue;
+            }
+            foreach ($requirement as $name => $scopes) {
+                $name = (string) $name;
+                if (!array_key_exists($name, $schemes)) {
+                    $this->report->addWarning('security', "Unknown security scheme: $name");
+                }
+                if (!is_array($scopes) || !array_is_list($scopes)) {
+                    $this->report->addWarning('security', "Invalid security scopes for: $name");
+                } elseif (count(array_filter($scopes, 'is_string')) !== count($scopes)) {
+                    $this->report->addWarning('security', "Invalid security scopes for: $name");
+                }
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return array<string, mixed>|null
+     */
+    private function getRequestBody(array $routeInfo): ?array
+    {
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return null;
+        }
+        $attributes = $reflection->getAttributes(RequestBody::class);
+        if ($attributes === []) {
+            return null;
+        }
+        if (count($attributes) > 1) {
+            $this->report->addWarning('request_body', 'Multiple RequestBody attributes found; using the first');
+        }
+        $body = $attributes[0]->newInstance();
+        if ($body->content === []) {
+            $this->report->addWarning('request_body', 'RequestBody content must not be empty');
+            return [];
+        }
+        $content = $body->content;
+        foreach ($content as $mediaType => $media) {
+            if (!is_string($mediaType) || $mediaType === '' || !is_array($media)) {
+                $this->report->addWarning('request_body', 'RequestBody content contains an invalid media type');
+                return [];
+            }
+            if ($media === []) {
+                $content[$mediaType] = new stdClass();
+            } elseif (($media['schema'] ?? null) === []) {
+                $content[$mediaType]['schema'] = new stdClass();
+            }
+        }
+        $result = ['content' => $content, 'required' => $body->required];
+        if ($body->description !== null) {
+            $result['description'] = $body->description;
+        }
+        return $result;
     }
 
     /**
@@ -423,6 +623,72 @@ class DiscoveryEngine
 
     /**
      * @param array<string, mixed> $routeInfo
+     * @return list<array<string, mixed>>
+     */
+    private function extractHeaderParams(array $routeInfo): array
+    {
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return [];
+        }
+
+        $params = [];
+        $seen = [];
+        foreach ($reflection->getAttributes(HeaderParameter::class) as $attribute) {
+            $header = $attribute->newInstance();
+            $name = strtolower($header->name);
+            if (
+                !$this->validHeaderName($header->name)
+                || in_array($name, ['accept', 'content-type', 'authorization'], true)
+            ) {
+                $this->report->addWarning('headers', "Invalid or reserved request header: {$header->name}");
+                continue;
+            }
+            if (isset($seen[$name])) {
+                $this->report->addWarning('headers', "Duplicate request header: {$header->name}");
+                continue;
+            }
+            $seen[$name] = true;
+            $params[] = $header->toParameter();
+        }
+        return $params;
+    }
+
+    private function validHeaderName(string $name): bool
+    {
+        return preg_match('/^[!#$%&\x27*+.^_`|~0-9A-Za-z-]+$/D', $name) === 1;
+    }
+
+    /**
+     * @param array<array-key, mixed> $headers
+     * @return array<string, mixed>
+     */
+    private function normalizeResponseHeaders(array $headers): array
+    {
+        $result = [];
+        $seen = [];
+        foreach ($headers as $name => $header) {
+            $name = (string) $name;
+            $normalized = strtolower($name);
+            if (!$this->validHeaderName($name) || $normalized === 'content-type' || !is_array($header)) {
+                $this->report->addWarning('headers', "Invalid or reserved response header: $name");
+                continue;
+            }
+            if (isset($seen[$normalized])) {
+                $this->report->addWarning('headers', "Duplicate response header: $name");
+                continue;
+            }
+            $seen[$normalized] = true;
+            if (($header['schema'] ?? null) === []) {
+                $header['schema'] = new stdClass();
+            }
+            $result[$name] = $header === [] ? new stdClass() : $header;
+        }
+        return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
      * @return array<int|string, array<string, mixed>>
      */
     private function getExplicitResponses(array $routeInfo): array
@@ -439,6 +705,10 @@ class DiscoveryEngine
                     ? $instance->description
                     : 'Success',
             ];
+            $headers = $this->normalizeResponseHeaders($instance->headers);
+            if ($headers !== []) {
+                $response['headers'] = (object) $headers;
+            }
 
             if ($instance->schemaOverride !== null) {
                 $response['content'] = [
@@ -511,6 +781,7 @@ class DiscoveryEngine
         $components = [];
         /** @var array<string, array<string, mixed>> $schemas */
         $schemas = [];
+        $schemaSources = [];
 
         if ($this->autoDiscoveryEnabled) {
             $scanConfig = $this->getScanConfig();
@@ -518,17 +789,18 @@ class DiscoveryEngine
             $modelSchemas = $this->modelDiscovery->discoverAll($scanDirs);
             foreach ($modelSchemas as $name => $schema) {
                 $schemas[$name] = $schema;
+                $schemaSources[$name] = 'model';
             }
 
             foreach ($this->scanResources() as $resourceClass) {
-                $this->addResourceSchema($schemas, $resourceClass);
+                $this->addResourceSchema($schemas, $schemaSources, $resourceClass);
             }
         }
 
         foreach ($routes as $routeInfo) {
             $returnType = $routeInfo['return_type'] ?? null;
             if (is_string($returnType) && class_exists($returnType)) {
-                $this->addResourceSchema($schemas, $returnType);
+                $this->addResourceSchema($schemas, $schemaSources, $returnType);
             }
 
             foreach ($this->getResponseAttributes($routeInfo) as $responseAttr) {
@@ -537,7 +809,7 @@ class DiscoveryEngine
                     && $responseAttr->resource !== ''
                     && class_exists($responseAttr->resource)
                 ) {
-                    $this->addResourceSchema($schemas, $responseAttr->resource);
+                    $this->addResourceSchema($schemas, $schemaSources, $responseAttr->resource);
                 }
             }
         }
@@ -551,8 +823,9 @@ class DiscoveryEngine
 
     /**
      * @param array<string, array<string, mixed>> $schemas
+     * @param array<string, string> $sources
      */
-    private function addResourceSchema(array &$schemas, string $resourceClass): void
+    private function addResourceSchema(array &$schemas, array &$sources, string $resourceClass): void
     {
         $reflection = $this->reflectClassIfExists($resourceClass);
         if ($reflection === null) {
@@ -566,12 +839,16 @@ class DiscoveryEngine
 
         $shortName = $reflection->getShortName();
         if (isset($schemas[$shortName])) {
+            if (($sources[$shortName] ?? null) !== $resourceClass) {
+                $this->report->addWarning('components', "Schema name $shortName is shared by multiple classes");
+            }
             return;
         }
 
         $parsed = $this->resourceParser->parse($resourceClass);
         if ($parsed !== null) {
             $schemas[$shortName] = $parsed;
+            $sources[$shortName] = $resourceClass;
         }
     }
 

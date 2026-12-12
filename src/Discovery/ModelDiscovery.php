@@ -76,6 +76,7 @@ class ModelDiscovery
     public function discoverAll(array $directories): array
     {
         $models = [];
+        $sources = [];
 
         foreach ($directories as $directory) {
             foreach ($this->scanner->phpFiles($directory) as $file) {
@@ -86,7 +87,13 @@ class ModelDiscovery
 
                 $schema = $this->discover($className);
                 if ($schema !== null) {
-                    $models[class_basename($className)] = $schema;
+                    $name = class_basename($className);
+                    if (isset($sources[$name]) && $sources[$name] !== $className) {
+                        $this->report->addWarning('model', "Schema name $name is shared by multiple models");
+                        continue;
+                    }
+                    $sources[$name] = $className;
+                    $models[$name] = $schema;
                 }
             }
         }

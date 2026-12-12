@@ -14,7 +14,12 @@ class YamlFormatter implements SpecFormatterInterface
      */
     public function format(array $spec): string
     {
-        return Yaml::dump($spec, 20, 2, Yaml::DUMP_OBJECT_AS_MAP | Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE);
+        return Yaml::dump(
+            $spec,
+            20,
+            2,
+            Yaml::DUMP_OBJECT_AS_MAP | Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE | Yaml::DUMP_NUMERIC_KEY_AS_STRING,
+        );
     }
 
     public function getContentType(): string

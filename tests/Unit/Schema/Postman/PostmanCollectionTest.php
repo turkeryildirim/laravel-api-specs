@@ -7,6 +7,7 @@ namespace Turker\LaravelApiSpecs\Tests\Unit\Schema\Postman;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use stdClass;
 use Turker\LaravelApiSpecs\Discovery\DiscoveryEngine;
 use Turker\LaravelApiSpecs\Schema\Postman\PostmanCollection;
 use Turker\LaravelApiSpecs\Tests\TestCase;
@@ -14,6 +15,113 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 #[CoversClass(PostmanCollection::class)]
 final class PostmanCollectionTest extends TestCase
 {
+    #[Test]
+    public function itSelectsCompleteSecurityAlternativesAndAddsQueryKeys(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => [
+                'security' => [['bearer' => [], 'missing' => []], ['bearer' => [], 'queryKey' => []]],
+            ]]],
+            'components' => ['securitySchemes' => [
+                'bearer' => ['type' => 'http', 'scheme' => 'bearer'],
+                'queryKey' => ['type' => 'apiKey', 'in' => 'query', 'name' => 'key'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $request = $collection['item'][0]['item'][0]['request'];
+        $this->assertSame('bearer', $request['auth']['type']);
+        $this->assertSame([['key' => 'key', 'value' => '{{api_key_queryKey}}']], $request['url']['query']);
+    }
+
+    #[Test]
+    public function itReportsUnsupportedCombinedSecurityWithoutPartialAuth(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => ['security' => [['bearer' => [], 'basic' => []]]]]],
+            'components' => ['securitySchemes' => [
+                'bearer' => ['type' => 'http', 'scheme' => 'bearer'],
+                'basic' => ['type' => 'http', 'scheme' => 'basic'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('auth', $collection['item'][0]['item'][0]['request']);
+        $this->assertCount(1, $report->getWarnings());
+    }
+
+    #[Test]
+    public function itRejectsPrimaryApiKeyThatConflictsWithARequestHeader(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => [
+                'security' => [['apiKey' => []]],
+                'parameters' => [['in' => 'header', 'name' => 'X-Key', 'required' => true]],
+            ]]],
+            'components' => ['securitySchemes' => [
+                'apiKey' => ['type' => 'apiKey', 'in' => 'header', 'name' => 'x-key'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('auth', $collection['item'][0]['item'][0]['request']);
+        $this->assertCount(1, $report->getWarnings());
+    }
+
+    #[Test]
+    public function itAllowsQueryAndAuthorizationApiKeysInEitherOrder(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => [
+                '/first' => ['get' => ['security' => [['token' => [], 'tenant' => []]]]],
+                '/second' => ['get' => ['security' => [['tenant' => [], 'token' => []]]]],
+            ],
+            'components' => ['securitySchemes' => [
+                'token' => ['type' => 'apiKey', 'in' => 'header', 'name' => 'Authorization'],
+                'tenant' => ['type' => 'apiKey', 'in' => 'query', 'name' => 'tenant'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $items = $collection['item'][0]['item'];
+        $this->assertSame('apikey', $items[0]['request']['auth']['type']);
+        $this->assertSame('tenant', $items[0]['request']['url']['query'][0]['key']);
+        $this->assertSame('apikey', $items[1]['request']['auth']['type']);
+        $this->assertSame('Authorization', $items[1]['request']['header'][2]['key']);
+    }
+
+    #[Test]
+    public function itFormatsRequestHeaderExamples(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => ['parameters' => [
+                ['in' => 'header', 'name' => 'X-Flag', 'required' => true, 'schema' => ['example' => false]],
+                ['in' => 'header', 'name' => 'X-Values', 'schema' => ['example' => ['red', 'blue']]],
+                ['in' => 'header', 'name' => 'X-Object', 'schema' => ['example' => ['a' => 1, 'b' => true]]],
+                ['in' => 'header', 'name' => 'Authorization', 'schema' => ['example' => 'ignored']],
+            ]]]],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $headers = $collection['item'][0]['item'][0]['request']['header'];
+        $this->assertCount(5, $headers);
+        $this->assertSame('false', $headers[2]['value']);
+        $this->assertFalse($headers[2]['disabled']);
+        $this->assertSame('red,blue', $headers[3]['value']);
+        $this->assertTrue($headers[3]['disabled']);
+        $this->assertSame('a,1,b,true', $headers[4]['value']);
+    }
+
     #[Test]
     public function itBuildsPostmanV21CollectionWithAppNameAndBaseUrl(): void
     {
@@ -243,6 +351,83 @@ final class PostmanCollectionTest extends TestCase
         $this->assertSame($expectedJson, $body['raw']);
     }
 
+    #[Test]
+    public function itGeneratesRecursiveComponentExamplesWithoutInfiniteRecursion(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/nodes' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['$ref' => '#/components/schemas/Node'],
+                ]]],
+            ]]],
+            'components' => ['schemas' => ['Node' => [
+                'type' => 'object',
+                'properties' => [
+                    'value' => ['type' => ['integer', 'null']],
+                    'parent' => ['anyOf' => [['$ref' => '#/components/schemas/Node'], ['type' => 'null']]],
+                    'optional' => ['$ref' => '#/components/schemas/Node'],
+                    'children' => ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/Node']],
+                    'flat' => ['$ref' => '#/components/schemas/Node/properties/value'],
+                    'free' => ['$ref' => '#/components/schemas/Free'],
+                    'empty' => ['$ref' => '#/components/schemas/Empty'],
+                ],
+            ], 'Free' => true, 'Empty' => new stdClass()]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $raw = $collection['item'][0]['item'][0]['request']['body']['raw'];
+        $this->assertSame([
+            'value' => 0, 'parent' => null, 'children' => [], 'flat' => 0, 'free' => [], 'empty' => [],
+        ], json_decode($raw, true));
+    }
+
+    #[Test]
+    public function itReportsRequiredRecursiveSchemasWithoutAnExample(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/nodes' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['$ref' => '#/components/schemas/Node'],
+                ]]],
+            ]]],
+            'components' => ['schemas' => ['Node' => [
+                'type' => 'object',
+                'required' => ['parent'],
+                'properties' => ['parent' => ['$ref' => '#/components/schemas/Node']],
+            ]]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][0]['request']);
+        $this->assertCount(1, $report->getWarnings());
+    }
+
+    #[Test]
+    public function itReportsReferenceConstraintsItCannotApply(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => ['schema' => [
+                    '$ref' => '#/components/schemas/Item',
+                    'required' => ['name'],
+                    'properties' => ['name' => ['type' => 'string']],
+                ]]]],
+            ]]],
+            'components' => ['schemas' => ['Item' => ['type' => 'object']]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][0]['request']);
+        $this->assertStringContainsString('with constraints', $report->getWarnings()[0]['message']);
+    }
+
     /**
      * @return array<string, array{0: array<string, mixed>, 1: string}>
      */
@@ -265,6 +450,8 @@ final class PostmanCollectionTest extends TestCase
                         'tags' => ['type' => 'array'],
                         'meta' => ['type' => 'object'],
                         'custom' => ['type' => 'null'],
+                        'nullable_integer' => ['type' => ['integer', 'null']],
+                        'null_example' => ['type' => ['string', 'null'], 'example' => null],
                         'invalid' => 'not-an-array',
                     ],
                 ],
@@ -281,7 +468,9 @@ final class PostmanCollectionTest extends TestCase
                     "verified": false,
                     "tags": [],
                     "meta": {},
-                    "custom": "string"
+                    "custom": null,
+                    "nullable_integer": 0,
+                    "null_example": null
                 }
                 JSON,
             ],
@@ -289,15 +478,105 @@ final class PostmanCollectionTest extends TestCase
                 ['type' => 'object', 'properties' => []],
                 '{}',
             ],
-            'ref schema fallback' => [
-                ['$ref' => '#/components/schemas/MissingModel'],
-                '{}',
-            ],
-            'non-object root schema fallback' => [
+            'array root schema' => [
                 ['type' => 'array', 'items' => ['type' => 'string']],
-                '{}',
+                '[]',
+            ],
+            'oneOf selects a unique matching branch' => [
+                ['oneOf' => [
+                    ['type' => 'object', 'properties' => ['kind' => ['const' => 'book']], 'required' => ['kind']],
+                    ['type' => 'object', 'properties' => ['kind' => ['const' => 'video']], 'required' => ['kind']],
+                ]],
+                <<<'JSON'
+                {
+                    "kind": "book"
+                }
+                JSON,
+            ],
+            'allOf combines object properties' => [
+                ['allOf' => [
+                    ['type' => 'object', 'properties' => ['id' => ['type' => 'integer']], 'required' => ['id']],
+                    ['type' => 'object', 'properties' => ['name' => ['type' => 'string']], 'required' => ['name']],
+                ]],
+                <<<'JSON'
+                {
+                    "id": 0,
+                    "name": "string"
+                }
+                JSON,
             ],
         ];
+    }
+
+    #[Test]
+    public function itUsesTheMediaTypeExampleBeforeTheSchemaExample(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'example' => null,
+                    'schema' => ['type' => 'string', 'example' => 'schema example'],
+                ]]],
+            ]]],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertSame('null', $collection['item'][0]['item'][0]['request']['body']['raw']);
+    }
+
+    #[Test]
+    public function itUsesTheFirstInlineNamedMediaExample(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['post' => [
+                'requestBody' => ['content' => ['application/json' => [
+                    'examples' => ['first' => ['value' => ['id' => 42]]],
+                    'schema' => ['type' => 'object', 'properties' => ['id' => ['type' => 'integer']]],
+                ]]],
+            ]]],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $raw = $collection['item'][0]['item'][0]['request']['body']['raw'];
+        $this->assertSame(['id' => 42], json_decode($raw, true));
+    }
+
+    #[Test]
+    public function itReportsAmbiguousOneOfAndConflictingAllOfExamples(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => [
+                '/ambiguous' => ['post' => ['requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['oneOf' => [['type' => 'string'], ['type' => 'string']]],
+                ]]]]],
+                '/conflicting' => ['post' => ['requestBody' => ['content' => ['application/json' => [
+                    'schema' => ['allOf' => [
+                        ['type' => 'object', 'properties' => ['kind' => ['const' => 'a']]],
+                        ['type' => 'object', 'properties' => ['kind' => ['const' => 'b']]],
+                    ]],
+                ]]]]],
+                '/multiple-compositions' => ['post' => ['requestBody' => ['content' => ['application/json' => [
+                    'schema' => [
+                        'anyOf' => [['type' => 'string'], ['type' => 'integer']],
+                        'oneOf' => [['type' => 'integer'], ['type' => 'boolean']],
+                    ],
+                ]]]]],
+            ],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][0]['request']);
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][1]['request']);
+        $this->assertArrayNotHasKey('body', $collection['item'][0]['item'][2]['request']);
+        $this->assertCount(3, $report->getWarnings());
     }
 
     /**

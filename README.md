@@ -129,7 +129,7 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 
 - **`auto_discovery = true` (default)**: Discovers all non-fallback, non-blocklisted controller routes and infers tags, `operationId`, `FormRequest` request bodies, `JsonResource` response schemas, Eloquent model schemas, middleware security schemes, and convention-based events/observers.
 - **`auto_discovery = false` (explicit mode)**:
-  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
+  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
   - **AsyncAPI**: Convention-based event and observer discovery is disabled, while `#[AsyncApiChannel]` attribute discovery **remains active in both `auto_discovery = true` and `auto_discovery = false` modes**.
 
 ### Routes, Path Parameters, Operation IDs & CRUD Semantics
@@ -290,6 +290,14 @@ public function index(): ProductCollection
 
 Parameters: `name`, `type = 'string'`, `format = null`, `description = null`, `required = false`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`, `example = null`.
 
+### `#[HeaderParameter]`
+
+Target: controller method (repeatable). Declares an OpenAPI request header with the same parameters as
+`#[QueryParameter]`. For example, `#[HeaderParameter(name: 'X-Request-Id', required: true, example: 'abc')]`
+adds a required header and uses `abc` as its Postman example. Optional headers are disabled in Postman.
+Duplicate names are matched case-insensitively and the first definition is retained with a warning.
+`Accept`, `Content-Type`, and `Authorization` are reserved by OpenAPI and are reported and omitted.
+
 ### `#[RequestBody]`
 
 Target: controller method. Defines the complete request body's media types and schemas. The explicit body takes precedence over an automatically discovered `FormRequest` body and also includes the route in explicit mode.
@@ -330,6 +338,9 @@ use Turker\LaravelApiSpecs\Attributes\Response;
 
 #[Response(status: 200, description: 'Authenticated user', resource: UserResource::class)]
 #[Response(status: 404, description: 'User not found', schema: 'ErrorResponse')]
+#[Response(status: 429, description: 'Rate limit reached', headers: [
+    'Retry-After' => ['description' => 'Seconds until retry', 'schema' => ['type' => 'integer']],
+])]
 #[Response(status: 422, description: 'Validation failed', schemaOverride: [
     'type' => 'object',
     'properties' => [
@@ -342,11 +353,13 @@ public function show(int $id): JsonResponse
 }
 ```
 
-Parameters: `status = 200`, `description = null`, `resource = null`, `schema = null`, `schemaOverride = null`.
+Parameters: `status = 200`, `description = null`, `resource = null`, `schema = null`, `schemaOverride = null`, `headers = []`.
 
 - When `schemaOverride` is provided, it is used directly as the response schema.
 - When `resource` is a `JsonResource` class, `ResourceParser` parses it for the response and registers the resource in `components.schemas` (if not a `ResourceCollection`).
 - When `schema` is provided, it emits `['$ref' => '#/components/schemas/' . $schema]`.
+- `headers` maps names to OpenAPI Header Objects for that response status. Duplicate names are matched
+  case-insensitively and the first is retained. `Content-Type` is ignored with a warning as required by OpenAPI.
 
 ### `#[ExcludeRoute]`
 

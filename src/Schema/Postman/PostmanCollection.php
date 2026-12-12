@@ -178,6 +178,29 @@ class PostmanCollection
             'url' => $url,
         ];
 
+        foreach ($parameters as $parameter) {
+            if (!is_array($parameter) || ($parameter['in'] ?? null) !== 'header') {
+                continue;
+            }
+            $headerName = $parameter['name'] ?? null;
+            if (
+                !is_string($headerName)
+                || in_array(strtolower($headerName), ['content-type', 'accept', 'authorization'], true)
+            ) {
+                continue;
+            }
+            $headerSchema = is_array($parameter['schema'] ?? null) ? $parameter['schema'] : [];
+            $example = array_key_exists('example', $parameter)
+                ? $parameter['example']
+                : ($headerSchema['example'] ?? null);
+            $request['header'][] = [
+                'key' => $headerName,
+                'value' => $this->formatHeaderExample($example),
+                'description' => is_string($parameter['description'] ?? null) ? $parameter['description'] : '',
+                'disabled' => !($parameter['required'] ?? false),
+            ];
+        }
+
         $auth = $this->resolveAuth($operation['security'] ?? null, $securitySchemes);
         if ($auth !== null) {
             $request['auth'] = $auth;
@@ -236,6 +259,32 @@ class PostmanCollection
             'request' => $request,
             'response' => [],
         ];
+    }
+
+    private function formatHeaderExample(mixed $value): string
+    {
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
+        if (is_scalar($value)) {
+            return (string) $value;
+        }
+        if (!is_array($value) && !$value instanceof stdClass) {
+            return '';
+        }
+        $values = (array) $value;
+        $isList = array_is_list($values) && !$value instanceof stdClass;
+        $parts = [];
+        foreach ($values as $key => $item) {
+            if (!is_scalar($item)) {
+                return '';
+            }
+            if (!$isList) {
+                $parts[] = (string) $key;
+            }
+            $parts[] = is_bool($item) ? ($item ? 'true' : 'false') : (string) $item;
+        }
+        return implode(',', $parts);
     }
 
     /**

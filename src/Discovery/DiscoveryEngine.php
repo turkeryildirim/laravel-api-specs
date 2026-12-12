@@ -12,6 +12,7 @@ use ReflectionMethod;
 use stdClass;
 use Throwable;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
+use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
 use Turker\LaravelApiSpecs\Attributes\RequestBody;
 use Turker\LaravelApiSpecs\Attributes\Response as ResponseAttribute;
@@ -341,7 +342,7 @@ class DiscoveryEngine
 
         $routeParams = is_array($routeInfo['parameters'] ?? null) ? $routeInfo['parameters'] : [];
         $queryParams = $this->extractQueryParams($routeInfo);
-        $allParams = array_merge($routeParams, $queryParams);
+        $allParams = array_merge($routeParams, $queryParams, $this->extractHeaderParams($routeInfo));
 
         if ($allParams !== []) {
             $operation['parameters'] = $allParams;
@@ -549,6 +550,72 @@ class DiscoveryEngine
 
     /**
      * @param array<string, mixed> $routeInfo
+     * @return list<array<string, mixed>>
+     */
+    private function extractHeaderParams(array $routeInfo): array
+    {
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return [];
+        }
+
+        $params = [];
+        $seen = [];
+        foreach ($reflection->getAttributes(HeaderParameter::class) as $attribute) {
+            $header = $attribute->newInstance();
+            $name = strtolower($header->name);
+            if (
+                !$this->validHeaderName($header->name)
+                || in_array($name, ['accept', 'content-type', 'authorization'], true)
+            ) {
+                $this->report->addWarning('headers', "Invalid or reserved request header: {$header->name}");
+                continue;
+            }
+            if (isset($seen[$name])) {
+                $this->report->addWarning('headers', "Duplicate request header: {$header->name}");
+                continue;
+            }
+            $seen[$name] = true;
+            $params[] = $header->toParameter();
+        }
+        return $params;
+    }
+
+    private function validHeaderName(string $name): bool
+    {
+        return preg_match('/^[!#$%&\x27*+.^_`|~0-9A-Za-z-]+$/D', $name) === 1;
+    }
+
+    /**
+     * @param array<array-key, mixed> $headers
+     * @return array<string, mixed>
+     */
+    private function normalizeResponseHeaders(array $headers): array
+    {
+        $result = [];
+        $seen = [];
+        foreach ($headers as $name => $header) {
+            $name = (string) $name;
+            $normalized = strtolower($name);
+            if (!$this->validHeaderName($name) || $normalized === 'content-type' || !is_array($header)) {
+                $this->report->addWarning('headers', "Invalid or reserved response header: $name");
+                continue;
+            }
+            if (isset($seen[$normalized])) {
+                $this->report->addWarning('headers', "Duplicate response header: $name");
+                continue;
+            }
+            $seen[$normalized] = true;
+            if (($header['schema'] ?? null) === []) {
+                $header['schema'] = new stdClass();
+            }
+            $result[$name] = $header === [] ? new stdClass() : $header;
+        }
+        return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
      * @return array<int|string, array<string, mixed>>
      */
     private function getExplicitResponses(array $routeInfo): array
@@ -565,6 +632,10 @@ class DiscoveryEngine
                     ? $instance->description
                     : 'Success',
             ];
+            $headers = $this->normalizeResponseHeaders($instance->headers);
+            if ($headers !== []) {
+                $response['headers'] = (object) $headers;
+            }
 
             if ($instance->schemaOverride !== null) {
                 $response['content'] = [

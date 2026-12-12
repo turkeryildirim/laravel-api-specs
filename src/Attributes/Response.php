@@ -14,6 +14,7 @@ class Response
 {
     /**
      * @param array<string, mixed>|null $schemaOverride
+     * @param array<array-key, mixed> $headers
      */
     public function __construct(
         public int $status = 200,
@@ -21,6 +22,7 @@ class Response
         public ?string $resource = null,
         public ?string $schema = null,
         public ?array $schemaOverride = null,
+        public array $headers = [],
     ) {
     }
 }

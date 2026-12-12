@@ -16,6 +16,30 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 final class PostmanCollectionTest extends TestCase
 {
     #[Test]
+    public function itFormatsRequestHeaderExamples(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => ['parameters' => [
+                ['in' => 'header', 'name' => 'X-Flag', 'required' => true, 'schema' => ['example' => false]],
+                ['in' => 'header', 'name' => 'X-Values', 'schema' => ['example' => ['red', 'blue']]],
+                ['in' => 'header', 'name' => 'X-Object', 'schema' => ['example' => ['a' => 1, 'b' => true]]],
+                ['in' => 'header', 'name' => 'Authorization', 'schema' => ['example' => 'ignored']],
+            ]]]],
+            'components' => [],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $headers = $collection['item'][0]['item'][0]['request']['header'];
+        $this->assertCount(5, $headers);
+        $this->assertSame('false', $headers[2]['value']);
+        $this->assertFalse($headers[2]['disabled']);
+        $this->assertSame('red,blue', $headers[3]['value']);
+        $this->assertTrue($headers[3]['disabled']);
+        $this->assertSame('a,1,b,true', $headers[4]['value']);
+    }
+
+    #[Test]
     public function itBuildsPostmanV21CollectionWithAppNameAndBaseUrl(): void
     {
         config([

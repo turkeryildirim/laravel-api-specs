@@ -261,7 +261,80 @@ Additional validation constraints alongside `$ref` are reported when generating 
 
 ## PHP 8 Attributes Reference
 
-All attributes live in `Turker\LaravelApiSpecs\Attributes`.
+All attributes live in `Turker\LaravelApiSpecs\Attributes`. Each attribute fills or overrides what auto-discovery
+infers, and any one of them on a controller method also includes that route in explicit mode
+(`auto_discovery = false`).
+
+| Attribute | Target | Purpose |
+|---|---|---|
+| [`#[Operation]`](#operation) | Method | `operationId`, tags, deprecation, and security requirements |
+| [`#[QueryParameter]`](#queryparameter) | Method (repeatable) | Query string parameters |
+| [`#[PathParameter]`](#pathparameter) | Method (repeatable) | Descriptions and schema details for URI placeholders |
+| [`#[HeaderParameter]`](#headerparameter) | Method (repeatable) | Request headers |
+| [`#[RequestBody]`](#requestbody) | Method | Full request body, replacing the `FormRequest` inference |
+| [`#[Response]`](#response) | Method (repeatable) | Response status codes, schemas, and headers |
+| [`#[ExcludeRoute]`](#excluderoute) | Class or method | Removes routes from the generated specs |
+| [`#[AsyncApiChannel]`](#asyncapichannel) | Class or method (repeatable) | Explicit AsyncAPI channels |
+
+### PHPDoc Metadata
+
+Controller method docblocks are read without any attribute:
+
+```php
+/**
+ * Show a product.
+ *
+ * Returns the product with its variants and current price.
+ *
+ * @param string $product Product UUID.
+ * @deprecated Use the v2 endpoint.
+ */
+public function show(string $product): ProductResource
+{
+    // ...
+}
+```
+
+- The first line becomes `summary`, and a single trailing period is removed: `Show a product`.
+- The following non-tag lines become `description`.
+- `@deprecated` marks the operation `deprecated: true`.
+- `@param <type> $name Text` supplies the description of the path parameter with the same name. Only the first line
+  of the text is used, and `#[PathParameter(description: ...)]` takes precedence.
+
+### Complete Example
+
+```php
+use App\Http\Requests\UpdateProductRequest;
+use App\Http\Resources\ProductResource;
+use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
+use Turker\LaravelApiSpecs\Attributes\Operation;
+use Turker\LaravelApiSpecs\Attributes\PathParameter;
+use Turker\LaravelApiSpecs\Attributes\Response;
+
+class ProductController
+{
+    /**
+     * Update a product.
+     *
+     * Needs the X-Request-Id header.
+     */
+    #[Operation(id: 'products.update', tags: ['Catalog'], security: [['sanctum' => []]])]
+    #[PathParameter(name: 'product', description: 'Product UUID', format: 'uuid')]
+    #[HeaderParameter(name: 'X-Request-Id', required: true, description: 'Idempotency key', example: 'req-123')]
+    #[Response(status: 200, description: 'Updated product', resource: ProductResource::class)]
+    #[Response(status: 404, description: 'Product not found', schema: 'ErrorResponse')]
+    #[Response(status: 422, description: 'Validation failed', schema: 'ErrorResponse')]
+    public function update(UpdateProductRequest $request, string $product): ProductResource
+    {
+        // ...
+    }
+}
+```
+
+Here the request body still comes from `UpdateProductRequest`, and `ErrorResponse` must be defined in
+`openapi.components.schemas` (it is in the default config). The `sanctum` scheme is discovered from `auth:sanctum`
+middleware. `#[Response]` attributes replace the inferred responses,
+so list the success response as well.
 
 ### `#[Operation]`
 
@@ -316,8 +389,20 @@ Parameters: `name`, `description = null`, `type = null` (inferred type is kept w
 ### `#[HeaderParameter]`
 
 Target: controller method (repeatable). Declares an OpenAPI request header with the same parameters as
-`#[QueryParameter]`. For example, `#[HeaderParameter(name: 'X-Request-Id', required: true, example: 'abc')]`
-adds a required header and uses `abc` as its Postman example. Optional headers are disabled in Postman.
+`#[QueryParameter]`.
+
+```php
+use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
+
+#[HeaderParameter(name: 'X-Request-Id', required: true, description: 'Idempotency key', example: 'abc')]
+#[HeaderParameter(name: 'X-Locale', enum: ['en', 'tr'], description: 'Response language')]
+public function store(StoreOrderRequest $request): OrderResource
+{
+    // ...
+}
+```
+
+The first header is required and uses `abc` as its Postman example. Optional headers are disabled in Postman.
 Duplicate names are matched case-insensitively and the first definition is retained with a warning.
 `Accept`, `Content-Type`, and `Authorization` are reserved by OpenAPI and are reported and omitted.
 

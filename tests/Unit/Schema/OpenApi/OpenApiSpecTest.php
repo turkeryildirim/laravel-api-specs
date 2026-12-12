@@ -211,4 +211,54 @@ final class OpenApiSpecTest extends TestCase
         $this->assertArrayNotHasKey('tags', $spec);
         $this->assertArrayNotHasKey('security', $spec);
     }
+
+    #[Test]
+    public function itAppendsOperationTagsAfterConfigTagsWithoutDuplicates(): void
+    {
+        config(['api-spec.openapi.tags' => [
+            ['name' => 'Orders', 'description' => 'Order ops', 'externalDocs' => ['url' => 'https://example.com']],
+            ['description' => 'malformed, no name'],
+            'junk',
+        ]]);
+
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => [
+                '/a' => [
+                    'get' => ['tags' => ['Users', 'Orders']],
+                    'post' => ['tags' => ['Users', 'users', 5, '']],
+                    'parameters' => [['name' => 'x']],
+                ],
+                '/b' => ['get' => ['tags' => ['Billing']], 'put' => ['summary' => 'no tags']],
+            ],
+            'components' => [],
+        ]);
+
+        $spec = (new OpenApiSpec($engine))->build();
+
+        $this->assertSame([
+            ['name' => 'Orders', 'description' => 'Order ops', 'externalDocs' => ['url' => 'https://example.com']],
+            ['description' => 'malformed, no name'],
+            'junk',
+            ['name' => 'Users'],
+            ['name' => 'users'],
+            ['name' => 'Billing'],
+        ], $spec['tags']);
+    }
+
+    #[Test]
+    public function itDeclaresOperationTagsWhenConfigTagsAreMissingOrInvalid(): void
+    {
+        config(['api-spec.openapi.tags' => 'nope']);
+
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/a' => ['get' => ['tags' => ['Users']]]],
+            'components' => [],
+        ]);
+
+        $spec = (new OpenApiSpec($engine))->build();
+
+        $this->assertSame([['name' => 'Users']], $spec['tags']);
+    }
 }

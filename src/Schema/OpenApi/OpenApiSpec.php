@@ -56,9 +56,12 @@ class OpenApiSpec
             $spec['tags'] = $tags;
         }
 
-        $security = $config['security'] ?? [];
+        $security = $discovered['security'] ?? $config['security'] ?? [];
         if (is_array($security) && $security !== []) {
-            $spec['security'] = $security;
+            $spec['security'] = array_map(
+                static fn (mixed $item): mixed => $item === [] ? new stdClass() : $item,
+                $security,
+            );
         }
 
         return $spec;

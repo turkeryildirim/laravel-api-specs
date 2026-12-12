@@ -16,6 +16,89 @@ use Turker\LaravelApiSpecs\Tests\TestCase;
 final class PostmanCollectionTest extends TestCase
 {
     #[Test]
+    public function itSelectsCompleteSecurityAlternativesAndAddsQueryKeys(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => [
+                'security' => [['bearer' => [], 'missing' => []], ['bearer' => [], 'queryKey' => []]],
+            ]]],
+            'components' => ['securitySchemes' => [
+                'bearer' => ['type' => 'http', 'scheme' => 'bearer'],
+                'queryKey' => ['type' => 'apiKey', 'in' => 'query', 'name' => 'key'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $request = $collection['item'][0]['item'][0]['request'];
+        $this->assertSame('bearer', $request['auth']['type']);
+        $this->assertSame([['key' => 'key', 'value' => '{{api_key_queryKey}}']], $request['url']['query']);
+    }
+
+    #[Test]
+    public function itReportsUnsupportedCombinedSecurityWithoutPartialAuth(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => ['security' => [['bearer' => [], 'basic' => []]]]]],
+            'components' => ['securitySchemes' => [
+                'bearer' => ['type' => 'http', 'scheme' => 'bearer'],
+                'basic' => ['type' => 'http', 'scheme' => 'basic'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('auth', $collection['item'][0]['item'][0]['request']);
+        $this->assertCount(1, $report->getWarnings());
+    }
+
+    #[Test]
+    public function itRejectsPrimaryApiKeyThatConflictsWithARequestHeader(): void
+    {
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('getReport')->willReturn($report);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => ['/items' => ['get' => [
+                'security' => [['apiKey' => []]],
+                'parameters' => [['in' => 'header', 'name' => 'X-Key', 'required' => true]],
+            ]]],
+            'components' => ['securitySchemes' => [
+                'apiKey' => ['type' => 'apiKey', 'in' => 'header', 'name' => 'x-key'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $this->assertArrayNotHasKey('auth', $collection['item'][0]['item'][0]['request']);
+        $this->assertCount(1, $report->getWarnings());
+    }
+
+    #[Test]
+    public function itAllowsQueryAndAuthorizationApiKeysInEitherOrder(): void
+    {
+        $engine = $this->createStub(DiscoveryEngine::class);
+        $engine->method('discoverOpenApi')->willReturn([
+            'paths' => [
+                '/first' => ['get' => ['security' => [['token' => [], 'tenant' => []]]]],
+                '/second' => ['get' => ['security' => [['tenant' => [], 'token' => []]]]],
+            ],
+            'components' => ['securitySchemes' => [
+                'token' => ['type' => 'apiKey', 'in' => 'header', 'name' => 'Authorization'],
+                'tenant' => ['type' => 'apiKey', 'in' => 'query', 'name' => 'tenant'],
+            ]],
+        ]);
+
+        $collection = (new PostmanCollection($engine))->build();
+        $items = $collection['item'][0]['item'];
+        $this->assertSame('apikey', $items[0]['request']['auth']['type']);
+        $this->assertSame('tenant', $items[0]['request']['url']['query'][0]['key']);
+        $this->assertSame('apikey', $items[1]['request']['auth']['type']);
+        $this->assertSame('Authorization', $items[1]['request']['header'][2]['key']);
+    }
+
+    #[Test]
     public function itFormatsRequestHeaderExamples(): void
     {
         $engine = $this->createStub(DiscoveryEngine::class);

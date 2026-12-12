@@ -13,6 +13,7 @@ use stdClass;
 use Throwable;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
 use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
+use Turker\LaravelApiSpecs\Attributes\Operation;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
 use Turker\LaravelApiSpecs\Attributes\RequestBody;
 use Turker\LaravelApiSpecs\Attributes\Response as ResponseAttribute;
@@ -73,7 +74,8 @@ class DiscoveryEngine
     /**
      * @return array{
      *     paths: array<string, array<string, array<string, mixed>>>,
-     *     components: array<string, array<string, mixed>>
+     *     components: array<string, array<string, mixed>>,
+     *     security?: array<array-key, mixed>
      * }
      */
     public function discoverOpenApi(): array
@@ -91,9 +93,29 @@ class DiscoveryEngine
         $this->checkComponentReferences($paths, $components);
         $this->checkComponentReferences($components, $components);
 
+        try {
+            $rootSecurity = config('api-spec.openapi.security', []);
+        } catch (Throwable) {
+            $rootSecurity = [];
+        }
+        if (is_array($rootSecurity)) {
+            $rootSecurity = $this->normalizeSecurity($rootSecurity);
+            $this->checkSecurityRequirements($rootSecurity, $components);
+        } else {
+            $rootSecurity = [];
+        }
+        foreach ($paths as $methods) {
+            foreach ($methods as $operation) {
+                if (is_array($operation['security'] ?? null)) {
+                    $this->checkSecurityRequirements($operation['security'], $components);
+                }
+            }
+        }
+
         return [
             'paths' => $paths,
             'components' => $components,
+            'security' => $rootSecurity,
         ];
     }
 
@@ -381,14 +403,65 @@ class DiscoveryEngine
         $operation['responses'] = $this->buildResponses($routeInfo, $method);
 
         $middleware = is_array($routeInfo['middleware'] ?? null) ? $routeInfo['middleware'] : [];
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        $operationAttributes = $reflection?->getAttributes(Operation::class) ?? [];
+        $explicitSecurity = $operationAttributes !== [] ? $operationAttributes[0]->newInstance()->security : null;
         $security = $this->autoDiscoveryEnabled
             ? $this->middlewareDiscovery->discoverSecurity($middleware)
             : [];
-        if ($security !== []) {
+        $operation = array_filter($operation, static fn (mixed $v): bool => $v !== null && $v !== []);
+        if ($explicitSecurity !== null) {
+            $operation['security'] = $this->normalizeSecurity($explicitSecurity);
+        } elseif ($security !== []) {
             $operation['security'] = $security;
         }
 
-        return array_filter($operation, static fn (mixed $v): bool => $v !== null && $v !== []);
+        return $operation;
+    }
+
+    /**
+     * @param array<array-key, mixed> $security
+     * @return array<array-key, mixed>
+     */
+    private function normalizeSecurity(array $security): array
+    {
+        if (!array_is_list($security)) {
+            $this->report->addWarning('security', 'Security requirements must be a list');
+            return $security;
+        }
+        return array_map(
+            static fn (mixed $item): mixed => is_array($item) && array_is_list($item) ? (object) $item : $item,
+            $security,
+        );
+    }
+
+    /**
+     * @param array<array-key, mixed> $security
+     * @param array<string, array<string, mixed>> $components
+     */
+    private function checkSecurityRequirements(array $security, array $components): void
+    {
+        $schemes = $components['securitySchemes'] ?? [];
+        foreach ($security as $requirement) {
+            if ($requirement instanceof stdClass) {
+                $requirement = (array) $requirement;
+            }
+            if (!is_array($requirement)) {
+                $this->report->addWarning('security', 'Invalid security requirement');
+                continue;
+            }
+            foreach ($requirement as $name => $scopes) {
+                $name = (string) $name;
+                if (!array_key_exists($name, $schemes)) {
+                    $this->report->addWarning('security', "Unknown security scheme: $name");
+                }
+                if (!is_array($scopes) || !array_is_list($scopes)) {
+                    $this->report->addWarning('security', "Invalid security scopes for: $name");
+                } elseif (count(array_filter($scopes, 'is_string')) !== count($scopes)) {
+                    $this->report->addWarning('security', "Invalid security scopes for: $name");
+                }
+            }
+        }
     }
 
     /**

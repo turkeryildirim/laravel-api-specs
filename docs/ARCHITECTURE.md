@@ -44,8 +44,8 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
        reserved, and duplicate request header names produce warnings.
      - Uses `#[RequestBody]` content when present, including in explicit mode. Invalid explicit content is reported and omits the body. Otherwise, for `POST`, `PUT`, and `PATCH` when `autoDiscoveryEnabled` is `true`, resolves `requestBody` via `FormRequestDiscovery::discover()` or records a warning when no `FormRequest` is present.
      - Builds `responses` via `buildResponses()`.
-     - Discovers operation `security` via `MiddlewareDiscovery::discoverSecurity()` when `autoDiscoveryEnabled` is `true`.
-     - Strips `null` and `[]` top-level keys from the operation array.
+     - Uses explicit `#[Operation(security: ...)]` when present. Otherwise discovers operation `security` via `MiddlewareDiscovery::discoverSecurity()` when `autoDiscoveryEnabled` is `true` and inherits root security when no operation security is set. Explicit `security: []` is retained.
+     - Strips `null` and `[]` top-level keys from the operation array before attaching security.
 3. **Response Resolution (`buildResponses()`)**:
    - Checks explicit `#[Response]` attributes on the controller method first (`getExplicitResponses()`). Within each `#[Response]`, precedence is: `schemaOverride` -> `resource` (parsed via `parseResourceReturnType()`) -> `schema` (`#/components/schemas/<name>`).
    - Otherwise uses `crud_semantics.success_status`: status `204` returns `'No content'`.
@@ -167,7 +167,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 ### Attributes (`src/Attributes/`)
 
-- [`Operation`](../src/Attributes/Operation.php) (`TARGET_METHOD`): Overrides `id`, `tags`, and `deprecated`.
+- [`Operation`](../src/Attributes/Operation.php) (`TARGET_METHOD`): Overrides `id`, `tags`, `deprecated`, and operation security requirements.
 - [`QueryParameter`](../src/Attributes/QueryParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI query parameters and builds parameter/schema arrays via `toParameter()` and `toSchema()`.
 - [`HeaderParameter`](../src/Attributes/HeaderParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI request headers using the query parameter schema fields. Postman serializes header examples in simple style.
 - [`RequestBody`](../src/Attributes/RequestBody.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares media types and schemas for an explicit request body, including composed schemas and schema references.

@@ -226,7 +226,11 @@ In auto-discovery mode, `ModelDiscovery` scans configured model directories (`ap
 - **Prefix fallback**: Parameterized middleware such as `auth:api-token` matches the first `middleware_map` entry sharing the same prefix before `:` (e.g., `auth:*`).
 - **OAuth2 flows**: Entries with `'type' => 'oauth2'` in `middleware_map` automatically receive a `clientCredentials` flow using the entry's optional `'tokenUrl'` value, falling back to `url('/oauth/token')` when omitted or empty.
 
-Matched schemes are added to `components.securitySchemes` and attached to each operation's `security` array. When generating a Postman collection, `PostmanCollection` also maps operation security (`bearer`, `basic`, `apiKey`, and `oauth2`) from `components.securitySchemes` into each request's `request.auth`.
+Matched schemes are added to `components.securitySchemes` and attached as alternatives to each operation's `security` array. `#[Operation(security: ...)]` overrides middleware discovery. For example, `#[Operation(security: [['bearer' => [], 'apiKey' => []], ['oauth' => ['read']]])]` requires both bearer and apiKey, or OAuth with the `read` scope. Define referenced schemes in `openapi.components.securitySchemes` or discover them through middleware. Unknown schemes produce warnings.
+
+Omitting `security` inherits root security when middleware did not set operation security. `security: []` disables root security for the operation. `security: [[]]` emits an anonymous alternative as `{}`. Scope lists are preserved in OpenAPI.
+
+Postman selects the first fully representable alternative. It can combine one HTTP or OAuth authentication method with API keys in headers or query parameters. Additional keys use `{{api_key_<scheme-name>}}` placeholders. OAuth credentials use a bearer token placeholder, which must carry the required scopes. When no alternative can be represented, a warning is emitted and no partial authentication is generated.
 
 ### Reusable OpenAPI Components
 
@@ -270,7 +274,7 @@ public function index(): ProductCollection
 }
 ```
 
-Parameters: `id` (`?string`), `tags` (`?list<string>`), `deprecated` (`bool = false`).
+Parameters: `id` (`?string`), `tags` (`?list<string>`), `deprecated` (`bool = false`), `security` (`?list<array<string, list<string>>> = null`).
 
 ### `#[QueryParameter]`
 

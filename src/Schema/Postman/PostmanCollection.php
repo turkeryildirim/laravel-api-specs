@@ -33,13 +33,14 @@ class PostmanCollection
             static fn (mixed $scheme): bool => is_array($scheme),
         );
         $schemas = is_array($openApi['components']['schemas'] ?? null) ? $openApi['components']['schemas'] : [];
+        $rootSecurity = $openApi['security'] ?? config('api-spec.openapi.security', []);
 
         /** @var array<string, array{name: string, item: list<array<string, mixed>>}> $taggedItems */
         $taggedItems = [];
 
         foreach ($paths as $uri => $methods) {
             foreach ($methods as $method => $operation) {
-                $item = $this->buildItem($uri, $method, $operation, $securitySchemes, $schemas);
+                $item = $this->buildItem($uri, $method, $operation, $securitySchemes, $schemas, $rootSecurity);
 
                 $tags = is_array($operation['tags'] ?? null) && $operation['tags'] !== []
                     ? $operation['tags']
@@ -126,6 +127,7 @@ class PostmanCollection
         array $operation,
         array $securitySchemes = [],
         array $schemas = [],
+        mixed $rootSecurity = [],
     ): array {
         $baseUrl = '{{base_url}}';
         $parameters = is_array($operation['parameters'] ?? null) ? $operation['parameters'] : [];
@@ -201,10 +203,8 @@ class PostmanCollection
             ];
         }
 
-        $auth = $this->resolveAuth($operation['security'] ?? null, $securitySchemes);
-        if ($auth !== null) {
-            $request['auth'] = $auth;
-        }
+        $security = array_key_exists('security', $operation) ? $operation['security'] : $rootSecurity;
+        $request = $this->applySecurity($request, $security, $securitySchemes, $method, $uri);
 
         $requestBody = is_array($operation['requestBody'] ?? null) ? $operation['requestBody'] : null;
         $content = is_array($requestBody['content'] ?? null) ? $requestBody['content'] : null;
@@ -632,33 +632,131 @@ class PostmanCollection
     }
 
     /**
+     * @param array<string, mixed> $request
      * @param array<string, array<string, mixed>> $securitySchemes
-     * @return array<string, mixed>|null
+     * @return array<string, mixed>
      */
-    private function resolveAuth(mixed $security, array $securitySchemes): ?array
-    {
-        if (!is_array($security) || $security === [] || $securitySchemes === []) {
-            return null;
+    private function applySecurity(
+        array $request,
+        mixed $security,
+        array $securitySchemes,
+        string $method,
+        string $uri,
+    ): array {
+        if (!is_array($security) || $security === []) {
+            return $request;
         }
 
         foreach ($security as $requirement) {
+            if ($requirement instanceof stdClass) {
+                $requirement = (array) $requirement;
+            }
             if (!is_array($requirement)) {
                 continue;
             }
-
-            foreach ($requirement as $schemeName => $scopes) {
-                if (!is_string($schemeName) || !isset($securitySchemes[$schemeName])) {
-                    continue;
-                }
-
-                $auth = $this->mapSecuritySchemeToPostmanAuth($securitySchemes[$schemeName]);
-                if ($auth !== null) {
-                    return $auth;
-                }
+            $candidate = $this->applySecurityRequirement($request, $requirement, $securitySchemes);
+            if ($candidate !== null) {
+                return $candidate;
             }
         }
 
-        return null;
+        $this->engine->getReport()->addWarning('postman', "Cannot represent security requirements for $method $uri");
+        return $request;
+    }
+
+    /**
+     * @param array<string, mixed> $request
+     * @param array<array-key, mixed> $requirement
+     * @param array<string, array<string, mixed>> $schemes
+     * @return array<string, mixed>|null
+     */
+    private function applySecurityRequirement(array $request, array $requirement, array $schemes): ?array
+    {
+        $primary = null;
+        $primaryKey = null;
+        $keys = [];
+        foreach ($requirement as $schemeName => $scopes) {
+            $schemeName = (string) $schemeName;
+            $scheme = $schemes[$schemeName] ?? null;
+            if (!is_array($scheme) || !is_array($scopes)) {
+                return null;
+            }
+            if (($scheme['type'] ?? null) === 'apiKey') {
+                $name = $scheme['name'] ?? null;
+                $in = $scheme['in'] ?? 'header';
+                if (!is_string($name) || $name === '' || !in_array($in, ['header', 'query'], true)) {
+                    return null;
+                }
+                $keys[] = ['scheme' => $scheme, 'name' => $name, 'in' => $in, 'id' => $schemeName];
+                continue;
+            }
+            $auth = $this->mapSecuritySchemeToPostmanAuth($scheme);
+            if ($auth === null || $primary !== null) {
+                return null;
+            }
+            $primary = $auth;
+        }
+
+        if ($primary === null && $keys !== []) {
+            $first = array_shift($keys);
+            $primaryKey = $first;
+            $primary = $this->mapSecuritySchemeToPostmanAuth($first['scheme']);
+        }
+        if ($primary !== null) {
+            $request['auth'] = $primary;
+        }
+
+        $headers = is_array($request['header'] ?? null) ? $request['header'] : [];
+        $url = is_array($request['url'] ?? null) ? $request['url'] : [];
+        $query = is_array($url['query'] ?? null) ? $url['query'] : [];
+        if ($primaryKey !== null) {
+            $entries = $primaryKey['in'] === 'header' ? $headers : $query;
+            foreach ($entries as $entry) {
+                $existing = is_array($entry) && is_string($entry['key'] ?? null) ? $entry['key'] : '';
+                $sameName = $primaryKey['in'] === 'header'
+                    ? strcasecmp($existing, $primaryKey['name']) === 0
+                    : $existing === $primaryKey['name'];
+                if ($sameName) {
+                    return null;
+                }
+            }
+        }
+        foreach ($keys as $key) {
+            $name = $key['name'];
+            if ($primaryKey !== null && $primaryKey['in'] === $key['in']) {
+                $sameName = $key['in'] === 'header'
+                    ? strcasecmp($primaryKey['name'], $name) === 0
+                    : $primaryKey['name'] === $name;
+                if ($sameName) {
+                    return null;
+                }
+            }
+            $entries = $key['in'] === 'header' ? $headers : $query;
+            foreach ($entries as $entry) {
+                $existing = is_array($entry) && is_string($entry['key'] ?? null) ? $entry['key'] : '';
+                if ($key['in'] === 'header' ? strcasecmp($existing, $name) === 0 : $existing === $name) {
+                    return null;
+                }
+            }
+            if (
+                $key['in'] === 'header' && strtolower($name) === 'authorization'
+                && $primary !== null && $primaryKey === null
+            ) {
+                return null;
+            }
+            $entry = ['key' => $name, 'value' => '{{api_key_' . $key['id'] . '}}'];
+            if ($key['in'] === 'header') {
+                $headers[] = $entry;
+            } else {
+                $query[] = $entry;
+            }
+        }
+        $request['header'] = $headers;
+        if ($query !== []) {
+            $url['query'] = $query;
+        }
+        $request['url'] = $url;
+        return $request;
     }
 
     /**

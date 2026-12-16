@@ -1,5 +1,11 @@
 # Changelog
 
+## [v1.3.0] - 2026-12-16
+
+- Merge pull request #5 from turkeryildirim/dev
+- feat: follow chained calls and controller helpers when inferring macro responses
+- ci: audit newest dependency resolution for security advisories
+
 ## [v1.2.0] - 2026-12-16
 
 - Merge pull request #4 from turkeryildirim/dev

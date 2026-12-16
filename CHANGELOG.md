@@ -1,5 +1,12 @@
 # Changelog
 
+## [v1.2.0] - 2026-12-16
+
+- Merge pull request #4 from turkeryildirim/dev
+- fix: accept ArgPlaceholder nodes in response macro parsing
+- docs: document response macro inference
+- feat: infer response bodies from configured response macros
+
 ## [v1.1.0] - 2026-12-12
 
 - Merge pull request #3 from turkeryildirim/dev

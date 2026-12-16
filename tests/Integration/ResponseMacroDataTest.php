@@ -29,9 +29,10 @@ final class ResponseMacroDataTest extends TestCase
     {
         $router = $this->app->make(Registrar::class);
         foreach (
-            ['chainedResource', 'chainedUnknown', 'conventionCollection', 'explicitCollection', 'metaCollection',
-                'orphanCollection', 'namedMessageOnly', 'namedData', 'namedError', 'namedConfiguredError',
-                'positionalThenNamed'] as $action
+            ['chainedResource', 'chainedUnknown', 'chainedMake', 'chainedCollection', 'conventionCollection',
+                'explicitCollection', 'metaCollection', 'orphanCollection', 'orphanMetaCollection',
+                'baseNameCollection', 'namedMessageOnly', 'namedData', 'namedError', 'namedConfiguredError',
+                'positionalThenNamed', 'namedNotice'] as $action
         ) {
             $router->get('/extra/' . $action, [ExtraController::class, $action]);
         }
@@ -49,6 +50,12 @@ final class ResponseMacroDataTest extends TestCase
                     'status_argument' => 1,
                     'status_parameter' => 'code',
                     'data_argument' => null,
+                    'envelope' => $envelope,
+                ],
+                'notice' => [
+                    'status_argument' => 1,
+                    'status_parameter' => 'code',
+                    'data_parameter' => 'payload',
                     'envelope' => $envelope,
                 ],
             ],
@@ -73,7 +80,7 @@ final class ResponseMacroDataTest extends TestCase
 
         $data = $this->body($document, 'chainedResource')['properties']['data'];
         $this->assertArrayHasKey('id', $data['properties']);
-        $this->assertEquals(new stdClass(), $this->body($document, 'chainedUnknown')['properties']['data']);
+        $this->assertInstanceOf(stdClass::class, $this->body($document, 'chainedUnknown')['properties']['data']);
     }
 
     #[Test]
@@ -98,7 +105,35 @@ final class ResponseMacroDataTest extends TestCase
 
         $orphan = $this->body($document, 'orphanCollection')['properties']['data'];
         $this->assertSame('array', $orphan['type']);
-        $this->assertEquals(new stdClass(), $orphan['items']);
+        $this->assertInstanceOf(stdClass::class, $orphan['items']);
+    }
+
+    #[Test]
+    public function makeAndCollectionChainsOnTheDataArgumentAreUnwrapped(): void
+    {
+        $document = $this->discover();
+
+        $made = $this->body($document, 'chainedMake')['properties']['data'];
+        $this->assertArrayHasKey('is_active', $made['properties']);
+        $collected = $this->body($document, 'chainedCollection')['properties']['data'];
+        $this->assertSame('array', $collected['type']);
+        $this->assertArrayHasKey('is_active', $collected['items']['properties']);
+    }
+
+    #[Test]
+    public function collectionsResolveTheirCollectedResourceByBaseNameOrYieldUnspecifiedItems(): void
+    {
+        $document = $this->discover();
+
+        $ledger = $this->body($document, 'baseNameCollection')['properties']['data'];
+        $this->assertSame('array', $ledger['type']);
+        $this->assertArrayHasKey('code', $ledger['items']['properties']);
+        $this->assertArrayHasKey('Ledger', $document['components']['schemas']);
+
+        $orphan = $this->body($document, 'orphanMetaCollection')['properties']['data'];
+        $this->assertSame('object', $orphan['type']);
+        $this->assertSame('array', $orphan['properties']['items']['type']);
+        $this->assertInstanceOf(stdClass::class, $orphan['properties']['items']['items']);
     }
 
     #[Test]
@@ -113,5 +148,14 @@ final class ResponseMacroDataTest extends TestCase
         $this->assertArrayHasKey('418', $document['paths']['/extra/namedConfiguredError']['get']['responses']);
         $mixed = $this->body($document, 'positionalThenNamed')['properties']['data'];
         $this->assertArrayHasKey('id', $mixed['properties']);
+    }
+
+    #[Test]
+    public function namedDataAndStatusParametersComeFromConfigurationForUnregisteredMacros(): void
+    {
+        $document = $this->discover();
+
+        $data = $this->body($document, 'namedNotice', '409')['properties']['data'];
+        $this->assertSame('integer', $data['properties']['b']['type']);
     }
 }

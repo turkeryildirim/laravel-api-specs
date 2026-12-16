@@ -64,6 +64,31 @@ class ExtraController
         return response()->success(new ItemResource(1), message: 'm');
     }
 
+    public function chainedMake(): JsonResponse
+    {
+        return response()->success(WalletResource::make(1)->additional([]), 'ok');
+    }
+
+    public function chainedCollection(): JsonResponse
+    {
+        return response()->success(WalletResource::collection([])->additional([]), 'ok');
+    }
+
+    public function orphanMetaCollection(): JsonResponse
+    {
+        return response()->success(new OrphanMetaCollection([]));
+    }
+
+    public function baseNameCollection(): JsonResponse
+    {
+        return response()->success(new LedgerCollection([]));
+    }
+
+    public function namedNotice(): JsonResponse
+    {
+        return response()->notice(payload: ['b' => 2], code: 409);
+    }
+
     private function make(): WalletResource
     {
         return new WalletResource(1);

@@ -88,10 +88,13 @@ class ResourceParser
                     }
                 }
 
-                if ($node instanceof Node\Stmt\GroupUse && $node->type === Node\Stmt\Use_::TYPE_NORMAL) {
+                if ($node instanceof Node\Stmt\GroupUse) {
                     foreach ($node->uses as $use) {
-                        $this->imports[strtolower($use->getAlias()->toString())] =
-                            $node->prefix->toString() . '\\' . $use->name->toString();
+                        // The type is set on the group for function and const imports and on the items otherwise.
+                        if ($node->type === Node\Stmt\Use_::TYPE_NORMAL || $use->type === Node\Stmt\Use_::TYPE_NORMAL) {
+                            $this->imports[strtolower($use->getAlias()->toString())] =
+                                $node->prefix->toString() . '\\' . $use->name->toString();
+                        }
                     }
                 }
 
@@ -136,12 +139,35 @@ class ResourceParser
                 }
 
                 $schema ??= ['type' => 'object', 'properties' => []];
-                $schema['properties'] = array_merge($schema['properties'] ?? [], $shape['properties']);
+                $inferred = is_array($schema['properties'] ?? null) ? $schema['properties'] : [];
+                foreach ($shape['properties'] as $key => $shapeProperty) {
+                    $shape['properties'][$key] = $this->keepInferredKeywords($shapeProperty, $inferred[$key] ?? null);
+                }
+
+                $schema['properties'] = array_merge($inferred, $shape['properties']);
                 if ($shape['required'] !== []) {
                     $schema['required'] = $shape['required'];
                 }
 
                 return $schema;
+            }
+
+            /**
+             * A shape entry that repeats the inferred type keeps inferred keywords, such as a date-time format.
+             *
+             * @param array<string, mixed>|stdClass $shapeProperty
+             * @param array<string, mixed>|stdClass|null $inferred
+             * @return array<string, mixed>|stdClass
+             */
+            private function keepInferredKeywords(
+                array|stdClass $shapeProperty,
+                array|stdClass|null $inferred,
+            ): array|stdClass {
+                $shapeType = is_array($shapeProperty) ? ($shapeProperty['type'] ?? null) : null;
+
+                return is_string($shapeType) && is_array($inferred) && ($inferred['type'] ?? null) === $shapeType
+                    ? [...$inferred, ...$shapeProperty]
+                    : $shapeProperty;
             }
 
             private function resolveClass(string $name): string

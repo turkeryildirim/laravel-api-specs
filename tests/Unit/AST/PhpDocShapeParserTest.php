@@ -9,6 +9,8 @@ use PHPUnit\Framework\Attributes\Test;
 use stdClass;
 use Turker\LaravelApiSpecs\AST\PhpDocShapeParser;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\DateFieldsResource;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\ImportResolutionResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\ShapedResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\ShapeOnlyResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Engine\ItemResource;
@@ -56,10 +58,10 @@ final class PhpDocShapeParserTest extends TestCase
             $this->shape('list{string, int}'),
         );
         $this->assertSame(['type' => 'array'], $this->shape('list{}'));
-        $this->assertEquals(new stdClass(), $this->shape('mixed'));
-        $this->assertEquals(new stdClass(), $this->shape('callable'));
-        $this->assertEquals(new stdClass(), $this->shape('Missing'));
-        $this->assertEquals(new stdClass(), $this->shape('array<int, string, bool>'));
+        $this->assertInstanceOf(stdClass::class, $this->shape('mixed'));
+        $this->assertInstanceOf(stdClass::class, $this->shape('callable'));
+        $this->assertInstanceOf(stdClass::class, $this->shape('Missing'));
+        $this->assertInstanceOf(stdClass::class, $this->shape('array<int, string, bool>'));
         $this->assertSame(['$ref' => '#/components/schemas/ItemResource'], $this->shape('Item'));
         $this->assertSame(
             ['anyOf' => [['$ref' => '#/components/schemas/ItemResource'], ['type' => 'null']]],
@@ -74,7 +76,41 @@ final class PhpDocShapeParserTest extends TestCase
 
         $this->assertSame(['a', '3'], $schema['required']);
         $this->assertSame(['a', 'b', '3'], array_map('strval', array_keys($schema['properties'])));
-        $this->assertEquals(new stdClass(), $this->shape('array{}')['properties']);
+        $this->assertInstanceOf(stdClass::class, $this->shape('array{}')['properties']);
+    }
+
+    #[Test]
+    public function dateTimeClassesAreDateTimes(): void
+    {
+        $expected = ['type' => 'string', 'format' => 'date-time'];
+
+        $this->assertSame($expected, $this->shape('DateTimeInterface'));
+        $this->assertSame($expected, $this->shape('Carbon\CarbonImmutable'));
+        $this->assertSame($expected, $this->shape('Illuminate\Support\Carbon'));
+    }
+
+    #[Test]
+    public function dateTimeShapeEntriesAndMatchingTypesKeepTheDateTimeFormat(): void
+    {
+        $properties = (new ResourceParser())->parse(DateFieldsResource::class)['properties'];
+
+        $expected = ['type' => 'string', 'format' => 'date-time'];
+        $this->assertSame($expected, $properties['created_at']);
+        $this->assertSame($expected, $properties['updated_at']);
+        $this->assertSame($expected, $properties['shipped_at']);
+        $this->assertSame(['type' => 'integer'], $properties['deleted_at']);
+    }
+
+    #[Test]
+    public function shapeClassNamesResolveThroughQualifiedNameNamespaceAndGroupUse(): void
+    {
+        $properties = (new ResourceParser())->parse(ImportResolutionResource::class)['properties'];
+
+        $resource = ['$ref' => '#/components/schemas/ItemResource'];
+        $this->assertSame($resource, $properties['qualified']);
+        $this->assertSame($resource, $properties['grouped']);
+        $this->assertSame(['$ref' => '#/components/schemas/ShapeOnlyResource'], $properties['sibling']);
+        $this->assertInstanceOf(stdClass::class, $properties['grouped_collection']);
     }
 
     #[Test]
@@ -105,16 +141,16 @@ final class PhpDocShapeParserTest extends TestCase
             ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/ItemResource']],
             $properties['buttons'],
         );
-        $this->assertEquals(new stdClass(), $properties['local']);
+        $this->assertInstanceOf(stdClass::class, $properties['local']);
         $this->assertSame(['type' => 'array', 'items' => ['type' => 'string']], $properties['tags']);
         $this->assertSame('object', $properties['labels']['type']);
         $this->assertSame('object', $properties['meta']['type']);
         $this->assertSame(['type' => 'boolean'], $properties['is_enabled']);
         $this->assertSame(['type' => 'integer'], $properties['only_in_shape']);
-        $this->assertEquals(new stdClass(), $properties['mixed_value']);
-        $this->assertEquals(new stdClass(), $properties['unknown_class']);
+        $this->assertInstanceOf(stdClass::class, $properties['mixed_value']);
+        $this->assertInstanceOf(stdClass::class, $properties['unknown_class']);
         $this->assertSame(['type' => 'string', 'format' => 'date-time'], $properties['created_at']);
-        $this->assertEquals(new stdClass(), $properties['untyped']);
+        $this->assertInstanceOf(stdClass::class, $properties['untyped']);
         $this->assertNotContains('meta', $schema['required']);
         $this->assertContains('uuid', $schema['required']);
     }

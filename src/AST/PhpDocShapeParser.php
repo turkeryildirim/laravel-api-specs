@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Turker\LaravelApiSpecs\AST;
 
+use DateTimeInterface;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Http\Resources\Json\ResourceCollection;
 use PHPStan\PhpDocParser\Ast\ConstExpr\ConstExprIntegerNode;
@@ -248,15 +249,17 @@ class PhpDocShapeParser
         }
 
         $class = $resolveClass($name);
-        if (
-            class_exists($class)
-            && is_subclass_of($class, JsonResource::class)
-            && !is_subclass_of($class, ResourceCollection::class)
-        ) {
-            return ['$ref' => '#/components/schemas/' . class_basename($class)];
+        if (!class_exists($class) && !interface_exists($class)) {
+            return new stdClass();
         }
 
-        return new stdClass();
+        if (is_a($class, DateTimeInterface::class, true)) {
+            return ['type' => 'string', 'format' => 'date-time'];
+        }
+
+        return is_subclass_of($class, JsonResource::class) && !is_subclass_of($class, ResourceCollection::class)
+            ? ['$ref' => '#/components/schemas/' . class_basename($class)]
+            : new stdClass();
     }
 
     /**

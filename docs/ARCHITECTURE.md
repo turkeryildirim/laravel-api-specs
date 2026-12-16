@@ -136,7 +136,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 ## AST Parsing (`PhpDocShapeParser`)
 
-[`PhpDocShapeParser`](../src/AST/PhpDocShapeParser.php) reads the `@return array{...}` tag of `toArray()` with `phpstan/phpdoc-parser` and maps the type nodes to JSON Schema. `ResourceParser` resolves docblock class names through the file's namespace and `use` imports and merges the shape into the parsed schema (shape wins per key, non-optional keys become `required`).
+[`PhpDocShapeParser`](../src/AST/PhpDocShapeParser.php) reads the `@return array{...}` tag of `toArray()` with `phpstan/phpdoc-parser` and maps the type nodes to JSON Schema. `ResourceParser` resolves docblock class names through the file's namespace and `use` imports (plain and grouped) and merges the shape into the parsed schema (shape wins per key, an entry that repeats the inferred `type` keeps inferred keywords such as a `format`, non-optional keys become `required`).
 
 ## AST Parsing (`ResourceParser`)
 

@@ -220,7 +220,7 @@ Controller return types (including union return types containing a `JsonResource
 public function toArray(Request $request): array
 ```
 
-  Mapping: `string`/`non-empty-string` -> `string`, `int`/`positive-int` -> `integer`, `float` -> `number`, `bool`/`true`/`false` -> `boolean`, `null` unions -> nullable, `list<T>`/`array<int, T>`/`T[]` -> array of `T`, `array{...}` -> object (optional `key?:` entries are not `required`), `array<string, T>` -> object with `additionalProperties`, a `JsonResource` class (resolved through the file's `use` imports) -> `$ref` to its component schema, `mixed` and unknown classes -> `{}`.
+  Mapping: `string`/`non-empty-string` -> `string`, `int`/`positive-int` -> `integer`, `float` -> `number`, `bool`/`true`/`false` -> `boolean`, `null` unions -> nullable, `list<T>`/`array<int, T>`/`T[]` -> array of `T`, `array{...}` -> object (optional `key?:` entries are not `required`), `array<string, T>` -> object with `additionalProperties`, a `JsonResource` class (resolved through fully qualified names, `use` imports and group `use` imports) -> `$ref` to its component schema, `Carbon` and other `DateTimeInterface` implementations -> `string` with `format: date-time`, `mixed` and unknown classes -> `{}`. A shape entry that repeats the `type` inferred from the code keeps the keywords inference added, so `created_at: string` stays `string` with `format: date-time`.
 - Key-name heuristics (`ResourceParser::guessTypeFromKey()`) when an expression cannot be statically typed and no shape covers the key:
   - `id`, `*_id` -> `integer`
   - `count`, `count_*`, `*_count` -> `integer`

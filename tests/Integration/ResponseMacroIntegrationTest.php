@@ -7,6 +7,7 @@ namespace Turker\LaravelApiSpecs\Tests\Integration;
 use Illuminate\Contracts\Routing\Registrar;
 use PHPUnit\Framework\Attributes\Test;
 use Turker\LaravelApiSpecs\Discovery\DiscoveryEngine;
+use Turker\LaravelApiSpecs\Tests\Fixtures\Macro\ChainController;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Macro\MacroController;
 use Turker\LaravelApiSpecs\Tests\TestCase;
 
@@ -162,5 +163,65 @@ final class ResponseMacroIntegrationTest extends TestCase
         $paths = $this->discover(null)['paths'];
 
         $this->assertArrayHasKey('content', $paths['/items/{id}']['get']['responses']['200']);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function discoverChains(): array
+    {
+        $router = $this->app->make(Registrar::class);
+        foreach (
+            ['oneChain', 'longChain', 'chainedTernary', 'delegated', 'delegatedInherited',
+                'cyclic', 'notMacro', 'missingHelper'] as $action
+        ) {
+            $router->get('/chain/' . $action, [ChainController::class, $action]);
+        }
+
+        return (new DiscoveryEngine(
+            $router,
+            autoDiscoveryEnabled: true,
+            scanConfig: ['models' => [], 'resources' => []],
+            responseMacros: $this->macros(),
+        ))->discoverOpenApi()['paths'];
+    }
+
+    #[Test]
+    public function chainedCallsOnTheMacroResultAreUnwrapped(): void
+    {
+        $paths = $this->discoverChains();
+
+        $one = $paths['/chain/oneChain']['get']['responses']['200']['content']['application/json']['schema'];
+        $this->assertSame('integer', $one['properties']['data']['properties']['a']['type']);
+        $long = $paths['/chain/longChain']['get']['responses']['200']['content']['application/json']['schema'];
+        $this->assertArrayHasKey('id', $long['properties']['data']['properties']);
+
+        $ternary = $paths['/chain/chainedTernary']['get']['responses'];
+        $this->assertSame(['200', '409'], array_map('strval', array_keys($ternary)));
+    }
+
+    #[Test]
+    public function helperMethodsOfTheControllerAreFollowed(): void
+    {
+        $paths = $this->discoverChains();
+
+        $deep = $paths['/chain/delegated']['get']['responses']['200']['content']['application/json']['schema'];
+        $this->assertSame('string', $deep['properties']['data']['properties']['deep']['type']);
+        $inherited = $paths['/chain/delegatedInherited']['get']['responses']['200']['content']['application/json'];
+        $this->assertSame('boolean', $inherited['schema']['properties']['data']['properties']['inherited']['type']);
+    }
+
+    #[Test]
+    public function helperCyclesTerminateAndNonMacroHelpersYieldNothing(): void
+    {
+        $paths = $this->discoverChains();
+
+        $this->assertEqualsCanonicalizing(
+            ['200', '500'],
+            array_map('strval', array_keys($paths['/chain/cyclic']['get']['responses'])),
+        );
+        $this->assertSame(['200'], array_map('strval', array_keys($paths['/chain/notMacro']['get']['responses'])));
+        $this->assertArrayNotHasKey('content', $paths['/chain/notMacro']['get']['responses']['200']);
+        $this->assertArrayNotHasKey('content', $paths['/chain/missingHelper']['get']['responses']['200']);
     }
 }

@@ -19,6 +19,11 @@ use Throwable;
  */
 class ResponseMacroParser
 {
+    private const MAX_DEPTH = 5;
+
+    /** @var array<string, array<int, Node>> */
+    private array $asts = [];
+
     private const FACADE_CLASSES = [
         'Illuminate\\Support\\Facades\\Response',
         'Illuminate\\Contracts\\Routing\\ResponseFactory',
@@ -34,54 +39,13 @@ class ResponseMacroParser
      */
     public function parse(ReflectionMethod $method, array $macros): array
     {
-        $filename = $method->getFileName();
-        if ($macros === [] || $filename === false || !is_file($filename)) {
-            return [];
-        }
-
-        $code = file_get_contents($filename);
-        if ($code === false) {
-            return [];
-        }
-
-        try {
-            $ast = (new ParserFactory())->createForNewestSupportedVersion()->parse($code);
-        } catch (Throwable) {
-            return [];
-        }
-        if ($ast === null) {
-            return [];
-        }
-
-        $traverser = new NodeTraverser(new NameResolver());
-        $ast = $traverser->traverse($ast);
-
-        $finder = new NodeFinder();
-        $className = $method->getDeclaringClass()->getShortName();
-        $classNode = $finder->findFirst(
-            $ast,
-            static fn (Node $node): bool => $node instanceof Node\Stmt\ClassLike
-                && $node->name?->toString() === $className,
-        );
-        if (!$classNode instanceof Node\Stmt\ClassLike) {
-            return [];
-        }
-
-        $methodNode = $classNode->getMethod($method->getName());
-        if ($methodNode === null || $methodNode->stmts === null) {
+        if ($macros === []) {
             return [];
         }
 
         $calls = [];
-        $returns = $finder->find(
-            $methodNode->stmts,
-            static fn (Node $node): bool => $node instanceof Node\Stmt\Return_,
-        );
-        foreach ($returns as $return) {
-            if ($return instanceof Node\Stmt\Return_ && $return->expr !== null) {
-                $this->collect($return->expr, $macros, $calls);
-            }
-        }
+        $visited = [];
+        $this->parseMethod($method, $macros, $calls, $visited, 0);
 
         return $calls;
     }
@@ -89,26 +53,139 @@ class ResponseMacroParser
     /**
      * @param array<string, array<string, mixed>> $macros
      * @param list<array{macro: string, status: int|null, data: array<string, mixed>}> $calls
+     * @param array<string, true> $visited
      */
-    private function collect(Node\Expr $expr, array $macros, array &$calls): void
+    private function parseMethod(
+        ReflectionMethod $method,
+        array $macros,
+        array &$calls,
+        array &$visited,
+        int $depth,
+    ): void {
+        $key = $method->getDeclaringClass()->getName() . '::' . $method->getName();
+        if ($depth > self::MAX_DEPTH || isset($visited[$key])) {
+            return;
+        }
+        $visited[$key] = true;
+
+        $methodNode = $this->methodNode($method);
+        if ($methodNode === null || $methodNode->stmts === null) {
+            return;
+        }
+
+        $returns = (new NodeFinder())->find(
+            $methodNode->stmts,
+            static fn (Node $node): bool => $node instanceof Node\Stmt\Return_,
+        );
+        foreach ($returns as $return) {
+            if ($return instanceof Node\Stmt\Return_ && $return->expr !== null) {
+                $this->collect($return->expr, $macros, $calls, $method, $visited, $depth);
+            }
+        }
+    }
+
+    private function methodNode(ReflectionMethod $method): ?Node\Stmt\ClassMethod
     {
+        $filename = $method->getFileName();
+        if ($filename === false || !is_file($filename)) {
+            return null;
+        }
+
+        if (!isset($this->asts[$filename])) {
+            $code = file_get_contents($filename);
+            try {
+                $parser = (new ParserFactory())->createForNewestSupportedVersion();
+                $ast = $code === false ? null : $parser->parse($code);
+            } catch (Throwable) {
+                $ast = null;
+            }
+            $this->asts[$filename] = $ast === null ? [] : (new NodeTraverser(new NameResolver()))->traverse($ast);
+        }
+
+        $name = $method->getName();
+        $classNode = (new NodeFinder())->findFirst(
+            $this->asts[$filename],
+            static fn (Node $node): bool => $node instanceof Node\Stmt\ClassLike && $node->getMethod($name) !== null
+                && ($node->name?->toString() === $method->getDeclaringClass()->getShortName()
+                    || $node instanceof Node\Stmt\Trait_),
+        );
+
+        return $classNode instanceof Node\Stmt\ClassLike ? $classNode->getMethod($name) : null;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $macros
+     * @param list<array{macro: string, status: int|null, data: array<string, mixed>}> $calls
+     * @param array<string, true> $visited
+     */
+    private function collect(
+        Node\Expr $expr,
+        array $macros,
+        array &$calls,
+        ReflectionMethod $method,
+        array &$visited,
+        int $depth,
+    ): void {
         if ($expr instanceof Node\Expr\Ternary) {
             foreach ([$expr->if, $expr->else] as $branch) {
                 if ($branch instanceof Node\Expr) {
-                    $this->collect($branch, $macros, $calls);
+                    $this->collect($branch, $macros, $calls, $method, $visited, $depth);
                 }
             }
 
             return;
         }
 
-        $name = $this->macroName($expr);
-        if ($name === null || !isset($macros[$name])) {
-            return;
+        while (true) {
+            $name = $this->macroName($expr);
+            $isCall = $expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\StaticCall;
+            if ($isCall && $name !== null && isset($macros[$name])) {
+                $calls[] = $this->describeCall($expr, $name, $macros[$name]);
+
+                return;
+            }
+
+            $helper = $this->helperName($expr);
+            if ($helper !== null) {
+                $declaring = $method->getDeclaringClass();
+                if ($declaring->hasMethod($helper)) {
+                    $this->parseMethod($declaring->getMethod($helper), $macros, $calls, $visited, $depth + 1);
+                }
+
+                return;
+            }
+
+            if (!$expr instanceof Node\Expr\MethodCall) {
+                return;
+            }
+            $expr = $expr->var;
+        }
+    }
+
+    private function helperName(Node\Expr $expr): ?string
+    {
+        if (!($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\StaticCall)) {
+            return null;
+        }
+        if (!$expr->name instanceof Node\Identifier) {
+            return null;
         }
 
-        /** @var Node\Expr\MethodCall|Node\Expr\StaticCall $expr */
-        $config = $macros[$name];
+        $isOwn = $expr instanceof Node\Expr\MethodCall
+            ? $expr->var instanceof Node\Expr\Variable && $expr->var->name === 'this'
+            : $expr->class instanceof Node\Name
+                && in_array(strtolower($expr->class->toString()), ['self', 'static'], true);
+
+        return $isOwn ? $expr->name->toString() : null;
+    }
+
+    /**
+     * @param Node\Expr\MethodCall|Node\Expr\StaticCall $expr
+     * @param array<string, mixed> $config
+     * @return array{macro: string, status: int|null, data: array<string, mixed>}
+     */
+    private function describeCall(Node\Expr $expr, string $name, array $config): array
+    {
         $args = $expr->args;
         $status = is_int($config['status'] ?? null) ? $config['status'] : null;
         if (is_int($config['status_argument'] ?? null)) {
@@ -118,7 +195,7 @@ class ResponseMacroParser
         $dataArgument = is_int($config['data_argument'] ?? null) ? $config['data_argument'] : null;
         $data = $dataArgument === null ? ['kind' => 'none'] : $this->describe($args[$dataArgument] ?? null);
 
-        $calls[] = ['macro' => $name, 'status' => $status, 'data' => $data];
+        return ['macro' => $name, 'status' => $status, 'data' => $data];
     }
 
     private function macroName(Node\Expr $expr): ?string

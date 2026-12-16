@@ -48,3 +48,27 @@ jobs:
 
       - name: Run PHPUnit
         run: composer test -- --no-coverage
+
+  # Audits the newest resolution allowed by composer.json constraints only; older
+  # matrix legs resolve Laravel lines (for example 11.x) that still carry framework
+  # advisories without backported fixes, which is expected and not actionable here.
+  security-audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: json, mbstring
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-interaction --no-progress --no-security-blocking
+
+      - name: Audit dependencies for security advisories
+        run: composer audit

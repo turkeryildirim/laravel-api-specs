@@ -15,7 +15,7 @@ Generate **OpenAPI 3.1.0**, **AsyncAPI 3.1.0**, and **Postman Collection v2.1** 
 - [What It Does NOT Do / When Not to Use It](#what-it-does-not-do--when-not-to-use-it)
 - [Requirements & Installation](#requirements--installation)
 - [Usage & Artisan Commands](#usage--artisan-commands)
-- [Auto-Discovery vs Explicit Mode](#auto-discovery-vs-explicit-mode)
+- [Auto-Discovery vs Explicit Mode](#auto-discovery-vs-explicit-mode) (including [Response Macros](#response-macros))
 - [PHP 8 Attributes Reference](#php-8-attributes-reference)
 - [Configuration Reference & Gotchas](#configuration-reference--gotchas)
 - [Development & Quality Checks](#development--quality-checks)
@@ -44,7 +44,7 @@ Before adopting this package, be aware of its boundaries:
 - **Limited `JsonResource::toArray()` AST support**: It parses direct `return [...]` array literals, `return array_merge([...], ...)`, and supported helpers (`$this->when(...)`, `$this->whenLoaded(...)`, `$this->whenCounted(...)`, `$this->count(...)`, resource `::make`/`::resolve`/`::collection`, `new Resource(...)`, ternaries, and `??`). Dynamically constructed arrays (such as building `$data = []` across statements or wrapping returns in helper methods) are not parsed.
 - **No closure route support**: Routes backed by closures instead of controller actions are skipped with a warning in the discovery report.
 
-If your endpoints rely heavily on dynamic runtime response builders or closure routes, consider maintaining specs with explicit `#[Response(schemaOverride: ...)]` definitions or using a contract-first OpenAPI workflow.
+If your endpoints rely heavily on dynamic runtime response builders or closure routes, consider maintaining specs with explicit `#[Response(schemaOverride: ...)]` definitions or using a contract-first OpenAPI workflow. Response factories registered with `Response::macro()` can be described once in `response_macros` (see [Response Macros](#response-macros)); only the literal call shape is analyzed, never the macro body.
 
 ---
 
@@ -211,6 +211,43 @@ Controller return types (including union return types containing a `JsonResource
   - `is_*`, `has_*` -> `boolean`
   - `*price*`, `*amount*`, `*total*` -> `number` (`format: double`)
   - Fallback -> `string`
+
+### Response Macros
+
+Apps that build every response through `Response::macro(...)` can declare those macros in `response_macros`; no `#[Response]` attributes are needed. In auto-discovery mode, `return response()->macroName(...)` and `return Response::macroName(...)` statements (also inside ternary branches) in a controller method are read with `ResponseMacroParser`:
+
+- The macro's `envelope` schema is emitted as the response body and the argument named by `data_argument` fills the envelope property `data_property`: `new XResource(...)` / `XResource::make(...)` becomes the resource schema, `XResource::collection(...)` an array of it, a literal array an object with the literal keys (scalar value types inferred, anything else unspecified), no argument or `null` becomes `{ type: "null" }`, and any other expression is left unspecified.
+- The status comes from `status`, or from the literal integer at `status_argument`; a macro call whose status is not a literal is skipped.
+- A call with status below 400 replaces the CRUD default status and body (`store` 201, `destroy` 204 and so on). Calls with status 400 or higher are added next to the default success response, which stays when no success macro call is found.
+- Several calls with the same status are merged: identical schemas collapse, different ones are combined with `oneOf`.
+- `#[Response]` attributes still replace everything. With `auto_discovery` set to `false`, macro calls are not analyzed, like return type inference.
+
+```php
+'response_macros' => [
+    'success' => [
+        'status' => 200,
+        'envelope' => [
+            'type' => 'object',
+            'properties' => [
+                'status' => ['type' => 'string', 'example' => 'ok'],
+                'message' => ['type' => ['string', 'null']],
+            ],
+        ],
+    ],
+    'error' => [
+        'status_argument' => 2,
+        'envelope' => [
+            'type' => 'object',
+            'properties' => [
+                'status' => ['type' => 'string', 'example' => 'error'],
+                'message' => ['type' => 'string'],
+                'code' => ['type' => 'string'],
+                'request_id' => ['type' => ['string', 'null']],
+            ],
+        ],
+    ],
+],
+```
 
 ### Eloquent Models
 
@@ -526,6 +563,11 @@ return [
         '_debug*',
     ],
 
+    // Response macros read from controller return statements; [] disables inference.
+    // Per macro: 'status' (fixed int) or 'status_argument' (index of a literal int argument), 'envelope' (schema),
+    // 'data_argument' (default 0, null for none), 'data_property' (envelope property filled with the data).
+    'response_macros' => [],
+
     'openapi' => [
         'version' => '3.1.0',
         'info' => [
@@ -601,6 +643,8 @@ return [
 - **`scan` behavior (`null` vs `[]`)**:
   - `null` scans `[app_path('Models')]`, `[app_path('Events')]`, and `[app_path('Observers')]` respectively (`resources` defaults to `[]` when `null`, since resources referenced by routes or `#[Response]` are already parsed automatically).
   - `[]` explicitly disables directory scanning for that category.
+
+- **`response_macros` keys**: `status` (int) or `status_argument` (zero-based index of an integer-literal argument) selects the status, `envelope` is a schema array (defaults to `type: object`), `data_argument` (default `0`, `null` for a macro without data) and `data_property` (default `'data'`, `null` to leave the envelope untouched) say where the data goes.
 
 ### Practical Gotchas
 

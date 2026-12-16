@@ -8,6 +8,11 @@ return [
         '_debug*',
     ],
 
+    // Response macros (Response::macro) read from controller return statements; [] disables inference.
+    // Per macro: 'status' (fixed int) or 'status_argument' (index of a literal int argument), 'envelope' (schema),
+    // 'data_argument' (default 0, null for none), 'data_property' (envelope property filled with the data).
+    'response_macros' => [],
+
     'openapi' => [
         'version' => '3.1.0',
         'info' => [

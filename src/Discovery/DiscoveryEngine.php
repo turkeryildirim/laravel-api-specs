@@ -10,8 +10,10 @@ use Illuminate\Http\Resources\Json\ResourceCollection;
 use ReflectionClass;
 use ReflectionMethod;
 use stdClass;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Throwable;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
+use Turker\LaravelApiSpecs\AST\ResponseMacroParser;
 use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
 use Turker\LaravelApiSpecs\Attributes\Operation;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
@@ -28,14 +30,22 @@ class DiscoveryEngine
     private MiddlewareDiscovery $middlewareDiscovery;
     private EventDiscovery $eventDiscovery;
     private ResourceParser $resourceParser;
+    private ResponseMacroParser $macroParser;
     private ClassFileScanner $scanner;
     private bool $autoDiscoveryEnabled;
 
     /** @var array<string, mixed>|null */
     private ?array $scanConfig;
 
+    /** @var array<string, array<string, mixed>> */
+    private array $responseMacros;
+
+    /** @var array<string, list<array{macro: string, status: int|null, data: array<string, mixed>}>> */
+    private array $macroCalls = [];
+
     /**
      * @param array<string, mixed>|null $scanConfig
+     * @param array<string, mixed>|null $responseMacros
      */
     public function __construct(
         Registrar $router,
@@ -49,6 +59,8 @@ class DiscoveryEngine
         ?EventDiscovery $eventDiscovery = null,
         ?ResourceParser $resourceParser = null,
         ?ClassFileScanner $scanner = null,
+        ?array $responseMacros = null,
+        ?ResponseMacroParser $macroParser = null,
     ) {
         $this->autoDiscoveryEnabled = $autoDiscoveryEnabled ?? $this->resolveAutoDiscoveryEnabled();
         $this->scanConfig = $scanConfig;
@@ -64,6 +76,8 @@ class DiscoveryEngine
         $this->middlewareDiscovery = $middlewareDiscovery ?? new MiddlewareDiscovery();
         $this->eventDiscovery = $eventDiscovery ?? new EventDiscovery($this->report, $this->scanner);
         $this->resourceParser = $resourceParser ?? new ResourceParser();
+        $this->macroParser = $macroParser ?? new ResponseMacroParser();
+        $this->responseMacros = $this->normalizeResponseMacros($responseMacros ?? $this->resolveResponseMacros());
     }
 
     public function getReport(): DiscoveryReport
@@ -516,6 +530,24 @@ class DiscoveryEngine
             return $explicitResponses;
         }
 
+        $macroResponses = $this->buildMacroResponses($routeInfo);
+        $hasSuccessMacro = false;
+        foreach (array_keys($macroResponses) as $status) {
+            $hasSuccessMacro = $hasSuccessMacro || (int) $status < 400;
+        }
+        if ($hasSuccessMacro) {
+            return $macroResponses;
+        }
+
+        return $this->buildDefaultResponses($routeInfo, $method) + $macroResponses;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return array<int|string, array<string, mixed>>
+     */
+    private function buildDefaultResponses(array $routeInfo, string $method): array
+    {
         $crudSemantics = is_array($routeInfo['crud_semantics'] ?? null) ? $routeInfo['crud_semantics'] : [];
         $rawStatus = $crudSemantics['success_status'] ?? 200;
         $successStatus = is_int($rawStatus) ? $rawStatus : 200;
@@ -570,6 +602,181 @@ class DiscoveryEngine
         }
 
         return $responses;
+    }
+
+    /**
+     * Same status from several calls: distinct schemas are combined with oneOf.
+     *
+     * @param array<string, mixed> $routeInfo
+     * @return array<int|string, array<string, mixed>>
+     */
+    private function buildMacroResponses(array $routeInfo): array
+    {
+        $schemas = [];
+        foreach ($this->macroCallsFor($routeInfo) as $call) {
+            $status = $call['status'];
+            if ($status === null || $status < 100 || $status > 599) {
+                continue;
+            }
+
+            $schema = $this->buildMacroSchema($this->responseMacros[$call['macro']], $call['data']);
+            $key = (string) $status;
+            $known = array_map(
+                static fn (mixed $item): string => json_encode($item, JSON_THROW_ON_ERROR),
+                $schemas[$key] ?? [],
+            );
+            if (!in_array(json_encode($schema, JSON_THROW_ON_ERROR), $known, true)) {
+                $schemas[$key][] = $schema;
+            }
+        }
+
+        ksort($schemas, SORT_NUMERIC);
+        $responses = [];
+        foreach ($schemas as $key => $variants) {
+            $schema = count($variants) === 1 ? $variants[0] : ['oneOf' => $variants];
+            $responses[(string) $key] = [
+                'description' => (int) $key < 400
+                    ? 'Success'
+                    : (SymfonyResponse::$statusTexts[(int) $key] ?? 'Error'),
+                'content' => ['application/json' => ['schema' => $schema]],
+            ];
+        }
+
+        return $responses;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return list<array{macro: string, status: int|null, data: array<string, mixed>}>
+     */
+    private function macroCallsFor(array $routeInfo): array
+    {
+        if ($this->responseMacros === [] || !$this->autoDiscoveryEnabled) {
+            return [];
+        }
+
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return [];
+        }
+
+        $key = $reflection->getDeclaringClass()->getName() . '::' . $reflection->getName();
+
+        return $this->macroCalls[$key] ??= $this->macroParser->parse($reflection, $this->responseMacros);
+    }
+
+    /**
+     * @param array<string, mixed> $macro
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function buildMacroSchema(array $macro, array $data): array
+    {
+        $envelope = is_array($macro['envelope'] ?? null) ? $macro['envelope'] : [];
+        $envelope['type'] ??= 'object';
+        $property = $macro['data_property'] ?? null;
+        if (is_string($property) && $property !== '') {
+            $properties = is_array($envelope['properties'] ?? null) ? $envelope['properties'] : [];
+            $properties[$property] = $this->buildDataSchema($data);
+            $envelope['properties'] = $properties;
+        }
+
+        return $envelope;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>|stdClass
+     */
+    private function buildDataSchema(array $data): array|stdClass
+    {
+        $class = is_string($data['class'] ?? null) ? $data['class'] : null;
+
+        switch ($data['kind'] ?? 'unknown') {
+            case 'none':
+                return ['type' => 'null'];
+            case 'scalar':
+                return ['type' => $data['type']];
+            case 'resource':
+            case 'collection':
+                if ($class === null || !is_subclass_of($class, JsonResource::class)) {
+                    return new stdClass();
+                }
+                $schema = $this->parseResourceReturnType($class) ?? new stdClass();
+                $isCollection = $data['kind'] === 'collection' || is_subclass_of($class, ResourceCollection::class);
+
+                return $isCollection ? ['type' => 'array', 'items' => $schema] : $schema;
+            case 'list':
+                $item = $data['item'] ?? null;
+
+                return $item === null
+                    ? ['type' => 'array']
+                    : ['type' => 'array', 'items' => $this->buildDataSchema($item)];
+            case 'object':
+                $properties = [];
+                foreach ($data['properties'] as $name => $property) {
+                    $properties[$name] = $this->buildDataSchema($property);
+                }
+
+                return ['type' => 'object', 'properties' => $properties];
+            default:
+                return new stdClass();
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return list<class-string>
+     */
+    private function macroResourceClasses(array $data): array
+    {
+        $class = $data['class'] ?? null;
+        $classes = is_string($class) && class_exists($class) ? [$class] : [];
+        foreach ([$data['item'] ?? null, ...array_values($data['properties'] ?? [])] as $child) {
+            if (is_array($child)) {
+                $classes = [...$classes, ...$this->macroResourceClasses($child)];
+            }
+        }
+
+        return $classes;
+    }
+
+    /**
+     * @param array<string, mixed> $macros
+     * @return array<string, array<string, mixed>>
+     */
+    private function normalizeResponseMacros(array $macros): array
+    {
+        $normalized = [];
+        foreach ($macros as $name => $config) {
+            if ($name === '' || !is_array($config)) {
+                continue;
+            }
+
+            $config['data_argument'] = array_key_exists('data_argument', $config) ? $config['data_argument'] : 0;
+            $config['data_property'] = array_key_exists('data_property', $config) ? $config['data_property'] : 'data';
+            $normalized[$name] = $config;
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function resolveResponseMacros(): array
+    {
+        try {
+            if (app()->bound('config')) {
+                $macros = config('api-spec.response_macros', []);
+
+                return is_array($macros) ? $macros : [];
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return [];
     }
 
     /**
@@ -801,6 +1008,12 @@ class DiscoveryEngine
             $returnType = $routeInfo['return_type'] ?? null;
             if (is_string($returnType) && class_exists($returnType)) {
                 $this->addResourceSchema($schemas, $schemaSources, $returnType);
+            }
+
+            foreach ($this->macroCallsFor($routeInfo) as $call) {
+                foreach ($this->macroResourceClasses($call['data']) as $macroClass) {
+                    $this->addResourceSchema($schemas, $schemaSources, $macroClass);
+                }
             }
 
             foreach ($this->getResponseAttributes($routeInfo) as $responseAttr) {

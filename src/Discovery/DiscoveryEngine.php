@@ -875,7 +875,8 @@ class DiscoveryEngine
         if (isset($when['middleware'])) {
             foreach ((array) $when['middleware'] as $pattern) {
                 foreach ($middleware as $name) {
-                    if (is_string($pattern) && is_string($name) && fnmatch($pattern, $name)) {
+                    // fnmatch treats backslashes as escapes, so class names are escaped to match literally.
+                    if (is_string($pattern) && is_string($name) && fnmatch(addcslashes($pattern, '\\'), $name)) {
                         return true;
                     }
                 }

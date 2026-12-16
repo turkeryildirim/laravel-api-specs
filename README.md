@@ -284,7 +284,7 @@ Apps that build every response through `Response::macro(...)` can declare those 
 ],
 ```
 
-Each entry takes `status` (int, required), `description` (defaults to the HTTP status text), `schema` (any schema, including a `$ref` to a configured component) and `when`. Without `when` the entry applies to every operation; with it, all given conditions must match: `middleware` (list of `fnmatch` patterns tested against the route's middleware names, which requires auto-discovery), `request_body` (`true` only operations with a request body, `false` only without) and `methods` (HTTP methods).
+Each entry takes `status` (int, required), `description` (defaults to the HTTP status text), `schema` (any schema, including a `$ref` to a configured component) and `when`. Without `when` the entry applies to every operation; with it, all given conditions must match: `middleware` (list of `fnmatch` patterns tested against the route's middleware names, such as `auth:*` or `App\Http\Middleware\EnsureTokenIsValid`; backslashes match literally. This condition requires auto-discovery), `request_body` (`true` only operations with a request body, `false` only without) and `methods` (HTTP methods).
 
 ### Eloquent Models
 

@@ -8,6 +8,7 @@ use Illuminate\Contracts\Routing\Registrar;
 use PHPUnit\Framework\Attributes\Test;
 use Turker\LaravelApiSpecs\Discovery\DiscoveryEngine;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Engine\ItemController;
+use Turker\LaravelApiSpecs\Tests\Fixtures\Integration\Middleware\BlockRequest;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Macro\MacroController;
 use Turker\LaravelApiSpecs\Tests\TestCase;
 
@@ -24,6 +25,7 @@ final class SharedResponsesIntegrationTest extends TestCase
         $router->get('/public', [MacroController::class, 'index']);
         $router->post('/items', [ItemController::class, 'store'])->middleware('auth:sanctum');
         $router->post('/explicit', [MacroController::class, 'explicit'])->middleware('auth:sanctum');
+        $router->get('/class-middleware', [MacroController::class, 'index'])->middleware(BlockRequest::class);
 
         return (new DiscoveryEngine(
             $router,
@@ -100,5 +102,18 @@ final class SharedResponsesIntegrationTest extends TestCase
         $paths = $this->paths(null);
 
         $this->assertContains('500', $this->statuses($paths['/public']['get']));
+    }
+
+    #[Test]
+    public function classBasedMiddlewareIsMatchedByNameAndNamespacePattern(): void
+    {
+        $paths = $this->paths([
+            ['status' => 403, 'when' => ['middleware' => [BlockRequest::class]]],
+            ['status' => 419, 'when' => ['middleware' => ['*\Integration\Middleware\*']]],
+        ]);
+
+        $this->assertSame(['200', '403', '419'], $this->statuses($paths['/class-middleware']['get']));
+        $this->assertSame(['200'], $this->statuses($paths['/public']['get']));
+        $this->assertNotContains('403', $this->statuses($paths['/items/{id}']['get']));
     }
 }

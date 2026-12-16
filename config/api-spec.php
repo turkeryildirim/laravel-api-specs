@@ -15,7 +15,8 @@ return [
 
     // Responses added to every operation without #[Response]; a status already inferred for the operation wins.
     // Entry: 'status' (int), 'description', 'schema' (may be a $ref) and 'when' (all given conditions must match):
-    // 'middleware' (fnmatch patterns), 'request_body' (bool), 'methods' (list). No 'when' means every operation.
+    // 'middleware' (fnmatch patterns over aliases or class names), 'request_body' (bool), 'methods' (list).
+    // No 'when' means every operation.
     'shared_responses' => [],
 
     'openapi' => [

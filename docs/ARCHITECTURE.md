@@ -130,7 +130,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 ## AST Parsing (`ResponseMacroParser`)
 
-[`ResponseMacroParser`](../src/AST/ResponseMacroParser.php) parses the controller file, resolves names with `NameResolver`, and for each configured macro call in a `return` (including ternary branches) returns the macro name, the literal status (fixed or from the status argument) and a data descriptor (`none`, `unknown`, `scalar`, `resource`, `collection`, `list`, `object`). `DiscoveryEngine` turns descriptors into schemas.
+[`ResponseMacroParser`](../src/AST/ResponseMacroParser.php) parses the controller file, resolves names with `NameResolver`, and for each configured macro call in a `return` (including ternary branches) unwraps method chains on the result, follows `$this->`/`self::`/`static::` helper calls into the controller's own methods (depth limit 5, visited set against cycles), and returns the macro name, the literal status (fixed or from the status argument) and a data descriptor (`none`, `unknown`, `scalar`, `resource`, `collection`, `list`, `object`). `DiscoveryEngine` turns descriptors into schemas.
 
 ## AST Parsing (`ResourceParser`)
 

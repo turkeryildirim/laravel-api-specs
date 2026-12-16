@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Turker\LaravelApiSpecs\AST;
 
+use Illuminate\Http\Resources\Json\ResourceCollection;
 use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
@@ -56,19 +57,44 @@ class ResourceParser
         }
 
         $targetClass = $reflection->getShortName();
+        $collected = $this->collectedClass($resourceClass);
+        $collectedName = $collected === null ? null : (new ReflectionClass($collected))->getShortName();
 
-        $visitor = new class ($targetClass) extends NodeVisitorAbstract {
+        $visitor = new class ($targetClass, new PhpDocShapeParser(), $collectedName) extends NodeVisitorAbstract {
             /** @var array<string, mixed>|null */
             public ?array $schema = null;
             private bool $isTargetClass = false;
+            private string $namespace = '';
+
+            /** @var array<string, string> */
+            private array $imports = [];
 
             public function __construct(
                 private readonly string $targetClass,
+                private readonly PhpDocShapeParser $shapes,
+                private readonly ?string $collectedName,
             ) {
             }
 
             public function enterNode(Node $node): ?int
             {
+                if ($node instanceof Node\Stmt\Namespace_) {
+                    $this->namespace = $node->name?->toString() ?? '';
+                }
+
+                if ($node instanceof Node\Stmt\Use_ && $node->type === Node\Stmt\Use_::TYPE_NORMAL) {
+                    foreach ($node->uses as $use) {
+                        $this->imports[strtolower($use->getAlias()->toString())] = $use->name->toString();
+                    }
+                }
+
+                if ($node instanceof Node\Stmt\GroupUse && $node->type === Node\Stmt\Use_::TYPE_NORMAL) {
+                    foreach ($node->uses as $use) {
+                        $this->imports[strtolower($use->getAlias()->toString())] =
+                            $node->prefix->toString() . '\\' . $use->name->toString();
+                    }
+                }
+
                 if ($node instanceof Node\Stmt\Class_) {
                     $this->isTargetClass = $node->name?->toString() === $this->targetClass;
                 }
@@ -92,9 +118,46 @@ class ResourceParser
                     return null;
                 }
 
-                $this->schema = $this->extractReturnArray($node);
+                $this->schema = $this->applyDocShape($this->extractReturnArray($node), $node);
 
                 return null;
+            }
+
+            /**
+             * @param array<string, mixed>|null $schema
+             * @return array<string, mixed>|null
+             */
+            private function applyDocShape(?array $schema, Node\Stmt\ClassMethod $method): ?array
+            {
+                $doc = $method->getDocComment();
+                $shape = $doc === null ? null : $this->shapes->parse($doc->getText(), $this->resolveClass(...));
+                if ($shape === null) {
+                    return $schema;
+                }
+
+                $schema ??= ['type' => 'object', 'properties' => []];
+                $schema['properties'] = array_merge($schema['properties'] ?? [], $shape['properties']);
+                if ($shape['required'] !== []) {
+                    $schema['required'] = $shape['required'];
+                }
+
+                return $schema;
+            }
+
+            private function resolveClass(string $name): string
+            {
+                if (str_starts_with($name, '\\')) {
+                    return ltrim($name, '\\');
+                }
+
+                $first = strtolower(explode('\\', $name)[0]);
+                if (isset($this->imports[$first])) {
+                    return $this->imports[$first] . substr($name, strlen($first));
+                }
+
+                $local = ($this->namespace === '' ? '' : $this->namespace . '\\') . $name;
+
+                return class_exists($local) ? $local : $name;
             }
 
             /**
@@ -170,10 +233,25 @@ class ResourceParser
             }
 
             /**
-             * @return array<string, mixed>
+             * @return array<string, mixed>|stdClass
              */
-            private function inferType(Node\Expr $expr, string $key): array
+            private function inferType(Node\Expr $expr, string $key): array|stdClass
             {
+                if (
+                    $expr instanceof Node\Expr\PropertyFetch
+                    && $expr->var instanceof Node\Expr\Variable
+                    && $expr->var->name === 'this'
+                    && $expr->name instanceof Node\Identifier
+                    && $expr->name->toString() === 'collection'
+                ) {
+                    return [
+                        'type' => 'array',
+                        'items' => $this->collectedName === null
+                            ? new stdClass()
+                            : ['$ref' => '#/components/schemas/' . $this->collectedName],
+                    ];
+                }
+
                 if ($expr instanceof Node\Expr\MethodCall) {
                     $methodName = $this->getMethodName($expr);
                     $varName = $this->getVarName($expr);
@@ -258,9 +336,9 @@ class ResourceParser
             }
 
             /**
-             * @return array<string, mixed>
+             * @return array<string, mixed>|stdClass
              */
-            private function inferWhenType(Node\Expr\MethodCall $expr, string $key): array
+            private function inferWhenType(Node\Expr\MethodCall $expr, string $key): array|stdClass
             {
                 // Single-arg $this->whenLoaded('rel') omits value expression; fall back to key-name inference.
                 $valueArg = $expr->args[1] ?? null;
@@ -278,9 +356,9 @@ class ResourceParser
             }
 
             /**
-             * @return array<string, mixed>
+             * @return array<string, mixed>|stdClass
              */
-            private function inferTernaryType(Node\Expr\Ternary $expr, string $key): array
+            private function inferTernaryType(Node\Expr\Ternary $expr, string $key): array|stdClass
             {
                 if ($expr->if === null) {
                     $schema = $this->inferType($expr->cond, $key);
@@ -306,11 +384,15 @@ class ResourceParser
             }
 
             /**
-             * @param array<string, mixed> $schema
-             * @return array<string, mixed>
+             * @param array<string, mixed>|stdClass $schema
+             * @return array<string, mixed>|stdClass
              */
-            private function makeNullable(array $schema): array
+            private function makeNullable(array|stdClass $schema): array|stdClass
             {
+                if ($schema instanceof stdClass) {
+                    return $schema;
+                }
+
                 if (isset($schema['$ref'])) {
                     return [
                         'anyOf' => [
@@ -338,9 +420,9 @@ class ResourceParser
             }
 
             /**
-             * @return array<string, mixed>
+             * @return array<string, mixed>|stdClass
              */
-            private function guessTypeFromKey(string $key): array
+            private function guessTypeFromKey(string $key): array|stdClass
             {
                 if (str_ends_with($key, '_id') || $key === 'id') {
                     return ['type' => 'integer'];
@@ -362,7 +444,7 @@ class ResourceParser
                     return ['type' => 'number', 'format' => 'double'];
                 }
 
-                return ['type' => 'string'];
+                return new stdClass();
             }
 
             private function getValue(Node\Expr $expr): ?string
@@ -432,6 +514,37 @@ class ResourceParser
         $traverser->traverse($ast);
 
         return $visitor->schema;
+    }
+
+    /**
+     * Resolves the resource a ResourceCollection collects: `$collects`, else Laravel's naming convention.
+     *
+     * @return class-string|null
+     */
+    public function collectedClass(string $collectionClass): ?string
+    {
+        $reflection = $this->reflectClassIfExists($collectionClass);
+        if ($reflection === null || !$reflection->isSubclassOf(ResourceCollection::class)) {
+            return null;
+        }
+
+        $collects = $reflection->getDefaultProperties()['collects'] ?? null;
+        if (is_string($collects) && class_exists($collects)) {
+            return $collects;
+        }
+
+        if (!str_ends_with($reflection->getShortName(), 'Collection')) {
+            return null;
+        }
+
+        $base = substr($collectionClass, 0, -strlen('Collection'));
+        foreach ([$base, $base . 'Resource'] as $candidate) {
+            if (class_exists($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
     }
 
     /**

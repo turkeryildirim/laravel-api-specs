@@ -73,11 +73,11 @@ final class ResourceParserTest extends TestCase
             'null_val' => ['type' => ['string', 'null']],
             'const_val' => ['type' => 'string'],
             'cast_id' => ['type' => 'integer'],
-            'cast_label' => ['type' => 'string'],
-            'cast_flag' => ['type' => 'string'],
-            'cast_rate' => ['type' => 'string'],
-            'cast_items' => ['type' => 'string'],
-            'when_loaded_one' => ['type' => 'string'],
+            'cast_label' => new stdClass(),
+            'cast_flag' => new stdClass(),
+            'cast_rate' => new stdClass(),
+            'cast_items' => new stdClass(),
+            'when_loaded_one' => new stdClass(),
             'when_loaded_two' => ['$ref' => '#/components/schemas/ItemResource'],
             'when_loaded_three_null' => ['type' => ['string', 'null']],
             'when_loaded_three_non_null' => ['type' => 'string'],
@@ -86,8 +86,8 @@ final class ResourceParserTest extends TestCase
             'when_counted' => ['type' => 'integer'],
             'method_count' => ['type' => 'integer'],
             'custom_date' => ['type' => 'string', 'format' => 'date-time'],
-            'dyn_is_ok' => ['type' => 'string'],
-            'other_obj' => ['type' => 'string'],
+            'dyn_is_ok' => new stdClass(),
+            'other_obj' => new stdClass(),
             'items_collection' => [
                 'type' => 'array',
                 'items' => ['$ref' => '#/components/schemas/ItemResource'],
@@ -99,8 +99,8 @@ final class ResourceParserTest extends TestCase
                 'type' => 'array',
                 'items' => ['$ref' => '#/components/schemas/FqnItemResource'],
             ],
-            'dyn_static' => ['type' => 'string'],
-            'dyn_static_method' => ['type' => 'string'],
+            'dyn_static' => new stdClass(),
+            'dyn_static_method' => new stdClass(),
             'chained_resolve' => ['$ref' => '#/components/schemas/ItemResource'],
             'chained_collection' => [
                 'type' => 'array',
@@ -116,9 +116,9 @@ final class ResourceParserTest extends TestCase
             'ternary_else_null' => ['type' => ['string', 'null']],
             'ternary_if_null' => ['type' => ['integer', 'null']],
             'ternary_both_non_null' => ['type' => 'integer'],
-            'elvis_null' => ['type' => ['string', 'null']],
+            'elvis_null' => new stdClass(),
             'elvis_non_null' => ['type' => 'string'],
-            'coalesce_null' => ['type' => ['string', 'null']],
+            'coalesce_null' => new stdClass(),
             'coalesce_non_null' => ['type' => 'integer'],
             'nullable_ref_ternary' => [
                 'anyOf' => [
@@ -132,7 +132,7 @@ final class ResourceParserTest extends TestCase
                     ['type' => 'null'],
                 ],
             ],
-            'already_nullable_nested' => ['type' => ['string', 'null']],
+            'already_nullable_nested' => new stdClass(),
             'id' => ['type' => 'integer'],
             'user_id' => ['type' => 'integer'],
             'is_active' => ['type' => 'boolean'],
@@ -144,10 +144,10 @@ final class ResourceParserTest extends TestCase
             'unit_price' => ['type' => 'number', 'format' => 'double'],
             'created_at' => ['type' => 'string', 'format' => 'date-time'],
             'birth_date' => ['type' => 'string', 'format' => 'date-time'],
-            'display_name' => ['type' => 'string'],
+            'display_name' => new stdClass(),
         ];
 
-        $this->assertSame($expected, $properties);
+        $this->assertEquals($expected, $properties);
     }
 
     #[Test]

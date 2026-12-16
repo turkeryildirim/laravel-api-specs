@@ -48,6 +48,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
      - Strips `null` and `[]` top-level keys from the operation array before attaching security.
 3. **Response Resolution (`buildResponses()`)**:
    - Checks explicit `#[Response]` attributes on the controller method first (`getExplicitResponses()`). Within each `#[Response]`, precedence is: `schemaOverride` -> `resource` (parsed via `parseResourceReturnType()`) -> `schema` (`#/components/schemas/<name>`).
+   - Then, when `api-spec.response_macros` is non-empty and `autoDiscoveryEnabled` is `true`, `ResponseMacroParser` reads `response()->macro(...)` / `Response::macro(...)` calls in the method's `return` statements (`buildMacroResponses()`). A call with status below 400 replaces the default response; calls with status 400 or higher are added to it. Same-status schemas are deduplicated and combined with `oneOf`. Resource classes found there are registered by `buildComponents()`.
    - Otherwise uses `crud_semantics.success_status`: status `204` returns `'No content'`.
    - If `return_type` is a `ResourceCollection` subclass, wraps `parseResourceReturnType()` (or `new stdClass()`) in `{ type: 'object', properties: { data: { type: 'array', items: ... } } }`.
    - If `return_type` is a `JsonResource` subclass, uses `parseResourceReturnType()` (or `new stdClass()`).
@@ -126,6 +127,10 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
   - Explicit `#[AsyncApiChannel]` attributes on classes or methods sanitize addresses to camelCase channel IDs, validate actions (`'send'` or `'receive'`, warning and defaulting invalid values to `'send'`), and build message payloads from `messageSchema` or an empty object schema.
 
 ---
+
+## AST Parsing (`ResponseMacroParser`)
+
+[`ResponseMacroParser`](../src/AST/ResponseMacroParser.php) parses the controller file, resolves names with `NameResolver`, and for each configured macro call in a `return` (including ternary branches) returns the macro name, the literal status (fixed or from the status argument) and a data descriptor (`none`, `unknown`, `scalar`, `resource`, `collection`, `list`, `object`). `DiscoveryEngine` turns descriptors into schemas.
 
 ## AST Parsing (`ResourceParser`)
 

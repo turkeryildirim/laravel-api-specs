@@ -143,7 +143,7 @@ class ResponseMacroParser
         return null;
     }
 
-    private function literalInt(Node\Arg|Node\VariadicPlaceholder|null $arg): ?int
+    private function literalInt(Node\Arg|Node\ArgPlaceholder|Node\VariadicPlaceholder|null $arg): ?int
     {
         if (!$arg instanceof Node\Arg || $arg->unpack) {
             return null;
@@ -155,7 +155,7 @@ class ResponseMacroParser
     /**
      * @return array<string, mixed>
      */
-    private function describe(Node\Arg|Node\VariadicPlaceholder|null $arg): array
+    private function describe(Node\Arg|Node\ArgPlaceholder|Node\VariadicPlaceholder|null $arg): array
     {
         if ($arg === null) {
             return ['kind' => 'none'];

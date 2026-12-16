@@ -54,6 +54,8 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
    - If `return_type` is a `JsonResource` subclass, uses `parseResourceReturnType()` (or `new stdClass()`).
    - Otherwise sets description `'Success'` and logs a `'response'` warning when `autoDiscoveryEnabled` is `true`.
    - `parseResourceReturnType()` calls `ResourceParser::parse()` and falls back to reflecting a non-empty static `$wrap` property on the resource class (`{ type: 'object', properties: { $wrap: stdClass } }`).
+   - Finally, when `api-spec.shared_responses` is non-empty and the method has no `#[Response]` attributes, `addSharedResponses()` appends configured responses whose `when` conditions (`middleware` fnmatch, `request_body`, `methods`) match, skipping statuses the operation already has.
+   - Macro data descriptors become schemas in `buildDataSchema()`: method chains on the data argument are unwrapped by `ResponseMacroParser`, and `ResourceCollection` subclasses go through `buildCollectionSchema()` (`ResourceParser::collectedClass()` resolves `$collects` or the naming convention). Named macro arguments are mapped via `data_parameter` / `status_parameter`, defaulting to the parameter names of the registered macro closure (`macroParameterNames()`).
 4. **Components Construction (`buildComponents()`)**:
    - When `autoDiscoveryEnabled` is `true`:
      - Scans `scan.models` (defaults to `[app_path('Models')]`) via `ModelDiscovery::discoverAll()`.
@@ -131,6 +133,10 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 ## AST Parsing (`ResponseMacroParser`)
 
 [`ResponseMacroParser`](../src/AST/ResponseMacroParser.php) parses the controller file, resolves names with `NameResolver`, and for each configured macro call in a `return` (including ternary branches) unwraps method chains on the result, follows `$this->`/`self::`/`static::` helper calls into the controller's own methods (depth limit 5, visited set against cycles), and returns the macro name, the literal status (fixed or from the status argument) and a data descriptor (`none`, `unknown`, `scalar`, `resource`, `collection`, `list`, `object`). `DiscoveryEngine` turns descriptors into schemas.
+
+## AST Parsing (`PhpDocShapeParser`)
+
+[`PhpDocShapeParser`](../src/AST/PhpDocShapeParser.php) reads the `@return array{...}` tag of `toArray()` with `phpstan/phpdoc-parser` and maps the type nodes to JSON Schema. `ResourceParser` resolves docblock class names through the file's namespace and `use` imports and merges the shape into the parsed schema (shape wins per key, non-optional keys become `required`).
 
 ## AST Parsing (`ResourceParser`)
 

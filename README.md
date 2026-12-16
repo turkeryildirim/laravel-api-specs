@@ -15,7 +15,7 @@ Generate **OpenAPI 3.1.0**, **AsyncAPI 3.1.0**, and **Postman Collection v2.1** 
 - [What It Does NOT Do / When Not to Use It](#what-it-does-not-do--when-not-to-use-it)
 - [Requirements & Installation](#requirements--installation)
 - [Usage & Artisan Commands](#usage--artisan-commands)
-- [Auto-Discovery vs Explicit Mode](#auto-discovery-vs-explicit-mode) (including [Response Macros](#response-macros))
+- [Auto-Discovery vs Explicit Mode](#auto-discovery-vs-explicit-mode) (including [Response Macros](#response-macros) and [Shared Responses](#shared-responses))
 - [PHP 8 Attributes Reference](#php-8-attributes-reference)
 - [Configuration Reference & Gotchas](#configuration-reference--gotchas)
 - [Development & Quality Checks](#development--quality-checks)
@@ -204,13 +204,30 @@ Controller return types (including union return types containing a `JsonResource
   - `$this->whenCounted(...)` and `$this->count(...)` produce `{ type: "integer" }`.
 - OpenAPI 3.1 nullable schemas:
   - Null-coalescing (`$expr ?? null`), ternaries returning `null`, `null` literals, and 3-arg `when(..., ..., null)` convert scalar types into OpenAPI 3.1 type arrays (e.g., `['string', 'null']`) and `$ref` schemas into `anyOf` with `['type' => 'null']`.
-- Key-name heuristics (`ResourceParser::guessTypeFromKey()`) when an expression cannot be statically typed:
+- PHPDoc array shapes: a `@return array{...}` tag on `toArray()` (phpstan/psalm syntax, parsed with `phpstan/phpdoc-parser`) wins over the code-based inference for the keys it lists; keys that are only in the code keep their inference, keys that are only in the shape are added, and non-optional shape keys become `required`. When `toArray()` is not a literal array, the shape alone describes the resource.
+
+```php
+/**
+ * @return array{
+ *     uuid: string,
+ *     sort_order: int,
+ *     price: float|null,
+ *     translations: list<array{locale: string, title: string}>,
+ *     buttons: array<int, ButtonResource>,
+ *     meta?: array<string, mixed>
+ * }
+ */
+public function toArray(Request $request): array
+```
+
+  Mapping: `string`/`non-empty-string` -> `string`, `int`/`positive-int` -> `integer`, `float` -> `number`, `bool`/`true`/`false` -> `boolean`, `null` unions -> nullable, `list<T>`/`array<int, T>`/`T[]` -> array of `T`, `array{...}` -> object (optional `key?:` entries are not `required`), `array<string, T>` -> object with `additionalProperties`, a `JsonResource` class (resolved through the file's `use` imports) -> `$ref` to its component schema, `mixed` and unknown classes -> `{}`.
+- Key-name heuristics (`ResourceParser::guessTypeFromKey()`) when an expression cannot be statically typed and no shape covers the key:
   - `id`, `*_id` -> `integer`
   - `count`, `count_*`, `*_count` -> `integer`
   - `*_at`, `*date*` -> `string` (`format: date-time`)
   - `is_*`, `has_*` -> `boolean`
   - `*price*`, `*amount*`, `*total*` -> `number` (`format: double`)
-  - Fallback -> `string`
+  - Fallback -> unspecified schema (`{}`), because a guessed `string` is wrong for ints, bools and lists more often than it is right
 
 ### Response Macros
 
@@ -219,7 +236,10 @@ Apps that build every response through `Response::macro(...)` can declare those 
 - The macro's `envelope` schema is emitted as the response body and the argument named by `data_argument` fills the envelope property `data_property`: `new XResource(...)` / `XResource::make(...)` becomes the resource schema, `XResource::collection(...)` an array of it, a literal array an object with the literal keys (scalar value types inferred, anything else unspecified), no argument or `null` becomes `{ type: "null" }`, and any other expression is left unspecified.
 - Chained calls on the result (`response()->success(...)->header(...)->withHeaders(...)`) are unwrapped to the macro call.
 - A `return $this->helper(...)`, `self::helper(...)` or `static::helper(...)` is followed into that method of the same controller (private, protected, inherited and trait methods included) and its return statements are analyzed the same way, up to 5 levels deep; cycles are cut and a helper without a macro call contributes nothing.
-- The status comes from `status`, or from the literal integer at `status_argument`; a macro call whose status is not a literal is skipped.
+- Method chains on the data argument (`(new WalletResource($w))->additional(...)`) are unwrapped down to the `new X(...)` / `X::make(...)` / `X::collection(...)` call.
+- `ResourceCollection` subclasses resolve the collected resource from `$collects`, else from Laravel's naming convention (`WalletCollection` -> `Wallet` or `WalletResource` in the same namespace). A collection that overrides `toArray()` with a literal array is parsed like a resource (`$this->collection` becomes an array of the collected resource); otherwise the data is an array of the collected resource.
+- Named arguments are mapped to the macro's parameters. The parameter names are read by reflection from the registered macro closure at the configured `data_argument` / `status_argument` position; `data_parameter` / `status_parameter` override or replace that (for macros not registered at generation time). A missing data argument means `null`.
+- The status comes from `status`, or from the literal integer at `status_argument` (positional or by name); a macro call whose status is not a literal is skipped.
 - A call with status below 400 replaces the CRUD default status and body (`store` 201, `destroy` 204 and so on). Calls with status 400 or higher are added next to the default success response, which stays when no success macro call is found.
 - Several calls with the same status are merged: identical schemas collapse, different ones are combined with `oneOf`.
 - `#[Response]` attributes still replace everything. With `auto_discovery` set to `false`, macro calls are not analyzed, like return type inference.
@@ -250,6 +270,21 @@ Apps that build every response through `Response::macro(...)` can declare those 
     ],
 ],
 ```
+
+### Shared Responses
+
+`shared_responses` declares responses (typically 401/403/422/500) that are added to operations without writing `#[Response]` on every action. Operations with `#[Response]` attributes are never extended, since explicit attributes replace everything. A status already present on the operation (inferred from a macro, a return type or the CRUD default) always wins over a shared entry.
+
+```php
+'shared_responses' => [
+    ['status' => 401, 'description' => 'Unauthenticated', 'schema' => ['$ref' => '#/components/schemas/Error'],
+        'when' => ['middleware' => ['auth:*']]],
+    ['status' => 422, 'description' => 'Validation failed', 'when' => ['request_body' => true]],
+    ['status' => 500, 'description' => 'Server error'],
+],
+```
+
+Each entry takes `status` (int, required), `description` (defaults to the HTTP status text), `schema` (any schema, including a `$ref` to a configured component) and `when`. Without `when` the entry applies to every operation; with it, all given conditions must match: `middleware` (list of `fnmatch` patterns tested against the route's middleware names, which requires auto-discovery), `request_body` (`true` only operations with a request body, `false` only without) and `methods` (HTTP methods).
 
 ### Eloquent Models
 
@@ -570,6 +605,11 @@ return [
     // 'data_argument' (default 0, null for none), 'data_property' (envelope property filled with the data).
     'response_macros' => [],
 
+    // Responses added to every operation without #[Response]; a status already inferred for the operation wins.
+    // Entry: 'status' (int), 'description', 'schema' (may be a $ref) and 'when' (all given conditions must match):
+    // 'middleware' (fnmatch patterns), 'request_body' (bool), 'methods' (list). No 'when' means every operation.
+    'shared_responses' => [],
+
     'openapi' => [
         'version' => '3.1.0',
         'info' => [
@@ -646,7 +686,7 @@ return [
   - `null` scans `[app_path('Models')]`, `[app_path('Events')]`, and `[app_path('Observers')]` respectively (`resources` defaults to `[]` when `null`, since resources referenced by routes or `#[Response]` are already parsed automatically).
   - `[]` explicitly disables directory scanning for that category.
 
-- **`response_macros` keys**: `status` (int) or `status_argument` (zero-based index of an integer-literal argument) selects the status, `envelope` is a schema array (defaults to `type: object`), `data_argument` (default `0`, `null` for a macro without data) and `data_property` (default `'data'`, `null` to leave the envelope untouched) say where the data goes.
+- **`response_macros` keys**: `status` (int) or `status_argument` (zero-based index of an integer-literal argument) selects the status, `status_parameter` / `data_parameter` name the parameters used for named arguments (default: read from the registered macro closure), `envelope` is a schema array (defaults to `type: object`), `data_argument` (default `0`, `null` for a macro without data) and `data_property` (default `'data'`, `null` to leave the envelope untouched) say where the data goes.
 
 ### Practical Gotchas
 

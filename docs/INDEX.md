@@ -28,7 +28,7 @@
 |---|---|
 | [`config/api-spec.php`](../config/api-spec.php) | Default configuration (`auto_discovery`, `route_blocklist`, `openapi`, `asyncapi`, `postman`, `scan`, `middleware_map`). |
 | [`src/LaravelApiSpecsServiceProvider.php`](../src/LaravelApiSpecsServiceProvider.php) | Merges package config, registers Artisan commands, publishes `api-spec-config`, and registers `AboutCommand` metadata. |
-| [`src/AST/`](../src/AST) | Static AST analysis: `ResourceParser` and `PhpDocShapeParser` for Laravel `JsonResource` classes, `ResponseMacroParser` for response macro calls. |
+| [`src/AST/`](../src/AST) | Static AST analysis: `ResourceParser`, `PhpDocShapeParser` and `ModelAttributeTypes` for Laravel `JsonResource` classes (PHPDoc shapes, `@mixin` models, casts), `ResponseMacroParser` for response macro calls. |
 | [`src/Attributes/`](../src/Attributes) | PHP attributes for explicit OpenAPI and AsyncAPI metadata (`AsyncApiChannel`, `ExcludeRoute`, `HeaderParameter`, `Operation`, `PathParameter`, `QueryParameter`, `RequestBody`, `Response`). |
 | [`src/Console/`](../src/Console) | Artisan spec generation commands (`spec:generate`, `spec:openapi`, `spec:asyncapi`, `spec:postman`). |
 | [`src/Contracts/`](../src/Contracts) | Package contracts (`SpecFormatterInterface`). Excluded from PHPUnit coverage instrumentation. |

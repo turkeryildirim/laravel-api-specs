@@ -113,7 +113,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
   - Memoizes discovered schemas in `$discovered` per class name; skips non-`Model` and abstract classes; instantiates via `newInstanceWithoutConstructor()`.
   - Reads table columns via `Schema::getColumnListing($model->getTable())` inside `rescue()`, falling back to `inferColumnsFromFillable()` (`$fillable`, prepended `'id'`, and `'created_at'`/`'updated_at'` if `usesTimestamps()`).
   - Excludes `$hidden` columns and enforces `$visible` allowlists when non-empty.
-  - Maps column types via `$casts` (`castToSchemaType()`, stripping `:args`) or column-name heuristics (`_id`/`id`, `created_at`/`updated_at`/`deleted_at`/`_at`, `_date`/`date_`/`date`, `is_`/`has_`, `price`/`amount`/`total`, `count`/`_count`, `email`, `uuid`).
+  - Maps column types with `ModelAttributeTypes` (shared with `@mixin` inference): model `$casts` and `@property` tags first, then column-name heuristics (`_id`/`id`, `created_at`/`updated_at`/`deleted_at`/`_at`, `_date`/`date_`/`date`, `is_`/`has_`, `price`/`amount`/`total`, `count`/`_count`, `email`, `uuid`). Without a database connection, declared casts and `@property` attributes stand in for the column list.
 
 - **[`MiddlewareDiscovery`](../src/Discovery/MiddlewareDiscovery.php)**:
   - Reads `middleware_map` (constructor-injected or `config('api-spec.middleware_map', [])`).
@@ -136,7 +136,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 ## AST Parsing (`PhpDocShapeParser`)
 
-[`PhpDocShapeParser`](../src/AST/PhpDocShapeParser.php) reads the `@return array{...}` tag of `toArray()` with `phpstan/phpdoc-parser` and maps the type nodes to JSON Schema. `ResourceParser` resolves docblock class names through the file's namespace and `use` imports (plain and grouped) and merges the shape into the parsed schema (shape wins per key, an entry that repeats the inferred `type` keeps inferred keywords such as a `format`, non-optional keys become `required`).
+[`PhpDocShapeParser`](../src/AST/PhpDocShapeParser.php) reads the `@return array{...}` tag of `toArray()`, `@property` tags and `@mixin` tags with `phpstan/phpdoc-parser` and maps the type nodes to JSON Schema: primitives and refined string/int types (`non-empty-string`, `positive-int`, `int<min, max>`, ...), literal types and literal unions (`'a'|'b'`, `1|2`), literal arrays/shapes and list shapes, `list`/`array`/`iterable`/`Traversable`/collection generics, `non-empty-*` constraints (`minLength`/`minItems`/`minProperties`), enums (backed values or unit case names), class constants and enum cases, `DateTimeInterface` implementations (`date-time`), `JsonResource` references (`self`/`static` resolve to the current resource), and `ResourceCollection` as an unspecified object. `ResourceParser` resolves docblock class names through the file's namespace and `use` imports (plain and grouped) and merges the shape into the parsed schema (shape wins per key, an entry that repeats the inferred `type` keeps inferred keywords such as a `format`, non-optional keys become `required`). [`ModelAttributeTypes`](../src/AST/ModelAttributeTypes.php) resolves an Eloquent model's attribute schemas from `$casts` (including `encrypted:<cast>`, enums and cast classes) and `@property` tags; `ResourceParser` uses it for `@mixin <Model>` resources and `ModelDiscovery` uses it for model schemas.
 
 ## AST Parsing (`ResourceParser`)
 
@@ -150,7 +150,9 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
   - `$this->whenCounted(...)` / `$this->count(...)`: `integer`.
   - `Resource::collection(...)`, `->collection()`, `Resource::make(...)`, `Resource::resolve(...)`, `new Resource(...)`: `$ref` to `#/components/schemas/<Class>` (or `array` of `$ref` for collections, falling back to `type: 'object'` when non-static).
   - Ternary (`?:`), null-coalesce (`?? null`), and `null` constants: wraps inferred types with `nullable` (`['<type>', 'null']` or `anyOf` with `['type' => 'null']` for `$ref`).
-  - Scalar literals (`String_`, `Int_`, `Float_`, `true`/`false`), array literals (`array` with `stdClass` items), and fallback key-name heuristics (`_id`/`id`, `_count`/`count_`/`count`, `_at`/`date`, `is_`/`has_`, `price`/`amount`/`total`, default `string`).
+  - Resource class `@property` tags, typed properties and `@mixin <Model>` attributes (casts win over tags): types `$this->attr`, `$this->resource->attr` and shape keys missing from the code before key-name heuristics.
+  - Scalar literals (`String_`, `InterpolatedString`, `Int_`, `Float_`, `true`/`false`), `(int)`/`(string)`/`(bool)`/`(float)`/`(array)`/`(object)` casts, unary `-`/`+`/`!`, binary operators (arithmetic, concatenation, bitwise, shifts, comparisons, logical), class constants and enum cases, DateTime/Carbon constructors and `now()`/`today()`/`tomorrow()`/`yesterday()` (`date-time`), and Carbon/Collection method tables (`count`, `sum`, `avg`/`average`, `isEmpty`, `keys`, `values`, `pluck`, `all`, `filter`, `map`, `flatten`, `toJson`, `format`, `toIso8601String`, `toDateString`, `getTimestamp`, `diffForHumans`).
+  - Array literals: string-keyed arrays become objects with property schemas, homogeneous lists get item schemas (untyped/mixed items and empty arrays leave `stdClass` items); fallback key-name heuristics (`_id`/`id`, `_count`/`count_`/`count`, `_at`/`date`, `is_`/`has_`, `price`/`amount`/`total`, default unspecified schema).
 
 ---
 

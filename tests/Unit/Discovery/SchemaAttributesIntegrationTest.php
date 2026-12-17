@@ -45,6 +45,7 @@ final class SchemaAttributesIntegrationTest extends TestCase
         $router->get('/schemas/users/missing', [SchemaController::class, 'notFound']);
         $router->get('/schemas/users/{id}', [SchemaController::class, 'getUser']);
         $router->get('/schemas/auto-users', [SchemaController::class, 'listUsersAutomatically']);
+        $router->get('/schemas/missing-ref', [SchemaController::class, 'missingRef']);
 
         $engine = new DiscoveryEngine(
             $router,
@@ -81,7 +82,7 @@ final class SchemaAttributesIntegrationTest extends TestCase
             $wrapped['properties']['data'],
         );
 
-        $store = $result['paths']['/schemas/store']['post']['responses']['422'];
+        $store = $result['paths']['/schemas/store']['post']['responses']['200'];
         $this->assertSame('Validation failed', $store['description']);
         $storeSchema = $store['content']['application/json']['schema'];
         $this->assertSame(['type' => 'integer', 'example' => 422], $storeSchema['properties']['status']);
@@ -106,8 +107,8 @@ final class SchemaAttributesIntegrationTest extends TestCase
         $this->assertArrayHasKey('created_by', $statsData['properties']);
 
         $created = $result['paths']['/schemas/users']['post']['responses'];
-        $this->assertSame(['201'], array_map('strval', array_keys($created)));
-        $createdSchema = $created['201']['content']['application/json']['schema'];
+        $this->assertSame(['200'], array_map('strval', array_keys($created)));
+        $createdSchema = $created['200']['content']['application/json']['schema'];
         $this->assertSame(['type' => 'integer', 'example' => 201], $createdSchema['properties']['status']);
         $this->assertSame(
             ['type' => 'string', 'example' => 'Kullanıcı başarıyla oluşturuldu'],
@@ -115,8 +116,8 @@ final class SchemaAttributesIntegrationTest extends TestCase
         );
         $this->assertSame(['$ref' => '#/components/schemas/User'], $createdSchema['properties']['data']);
 
-        $notFound = $result['paths']['/schemas/users/missing']['get']['responses']['404'];
-        $this->assertSame('Not Found', $notFound['description']);
+        $notFound = $result['paths']['/schemas/users/missing']['get']['responses']['200'];
+        $this->assertSame('Error', $notFound['description']);
         $notFoundSchema = $notFound['content']['application/json']['schema'];
         $this->assertSame(['type' => 'integer', 'example' => 404], $notFoundSchema['properties']['status']);
         $this->assertSame(
@@ -139,6 +140,33 @@ final class SchemaAttributesIntegrationTest extends TestCase
         $autoListData = $autoList['content']['application/json']['schema']['properties']['data'];
         $this->assertSame(['type' => 'array', 'items' => ['$ref' => '#/components/schemas/User']], $autoListData);
         $this->assertArrayHasKey('name', $schemas['User']['properties']);
+    }
+
+    #[Test]
+    public function itRequiresARefForMethodLevelApiResponseAttributes(): void
+    {
+        $router = $this->app->make(Registrar::class);
+        $router->get('/schemas/missing-ref', [SchemaController::class, 'missingRef']);
+        $report = new \Turker\LaravelApiSpecs\Report\DiscoveryReport();
+
+        $engine = new DiscoveryEngine(
+            $router,
+            autoDiscoveryEnabled: true,
+            scanConfig: [
+                'models' => [],
+                'resources' => [],
+                'schemas' => $this->schemaDirectory(),
+            ],
+            report: $report,
+        );
+        $result = $engine->discoverOpenApi();
+
+        $this->assertArrayNotHasKey(
+            'content',
+            $result['paths']['/schemas/missing-ref']['get']['responses']['200'],
+        );
+        $messages = array_column($report->getWarnings(), 'message');
+        $this->assertContains('Method-level ApiResponse requires a ref to a template', $messages);
     }
 
     #[Test]

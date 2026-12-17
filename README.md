@@ -337,8 +337,8 @@ use Turker\LaravelApiSpecs\Attributes\DefineSchema;
 use Turker\LaravelApiSpecs\Attributes\SchemaField;
 
 // Global response templates; usable via #[ApiResponse(ref: ...)] or as macro names.
-#[ApiResponse(name: 'success', httpCode: 200, status: 200, message: null, data: 'any')]
-#[ApiResponse(name: 'error', httpCode: 400, status: 'integer', code: 'string', message: 'string', data: null)]
+#[ApiResponse(name: 'success', status: 200, message: null, data: 'any')]
+#[ApiResponse(name: 'error', description: 'Error', status: 'integer', code: 'string', message: 'string', data: null)]
 class ResponseTemplates {}
 
 #[DefineSchema(name: 'Address', description: 'Kullanıcı adres bilgisi')]
@@ -390,7 +390,7 @@ class UserController
 - **Fields**: `#[SchemaField]` on a typed property infers `type` and `nullable` from the property declaration; `name` defaults to the property name. On a class or method, `name` is required and groups with the preceding `#[DefineSchema]` in source order. Fields added on a definition override merged fields of the same name. A non-nullable field is required unless `required: false` is given.
 - **References**: `#[SchemaField(ref: User::class)]` emits `{ "$ref": "#/components/schemas/User" }`; a definition name such as `'Address'` works the same way. `items:` accepts a primitive type, enum class, definition name or model/resource/form-request class for array fields.
 - **Merge / omit / pick**: `merge:` flattens `properties` and `required` from the listed sources in order; `omit:` removes fields afterwards; `pick:` keeps only the listed keys. `allOf:` takes precedence over `merge:` (a warning is reported if both are set) and emits `{ "allOf": [ { "$ref": ... }, ..., { "type": "object", "properties": { ... } } ] }` with local fields in the trailing inline object.
-- **`#[ApiResponse]` templates**: Class-level attributes with `name:` register reusable body templates. `httpCode`, `description` and named variadic fields (`status: 200`, `message: null`, `data: User::class`, ...) are merged with the template named by `ref:`; method arguments override template fields. Value conversion: scalars become typed fields with `example`, `null` becomes `nullable: true` with `example: null`, `'any'` becomes `{}`, a model/definition class becomes `$ref`, `[User::class]` becomes an array of `$ref`, and `['merge' => [User::class, 'AuditMeta']]` merges schema properties.
+- **`#[ApiResponse]` templates**: Class-level attributes with `name:` register reusable body templates. `description` and named variadic fields (`status: 200`, `message: null`, `data: User::class`, ...) are merged with the template named by `ref:`; method arguments override template fields. Method-level `#[ApiResponse]` requires `ref:` (it acts as a wrapper around a template; unconditional attributes are skipped with a warning) and resolves under HTTP status `200`—control the status through configured `response_macros`/`#[Response]` when a non-200 status is needed. Value conversion: scalars become typed fields with `example`, `null` becomes `nullable: true` with `example: null`, `'any'` becomes `{}`, a model/definition class becomes `$ref`, `[User::class]` becomes an array of `$ref`, and `['merge' => [User::class, 'AuditMeta']]` merges schema properties.
 - **Macro integration**: configured `response_macros` win; any `#[ApiResponse]` template whose name matches a macro call (`response()->success(...)`) supplies that macro's envelope/status when no config entry exists. The macro data argument can be a resource, a literal array, or an Eloquent model query (`User::findOrFail(...)` -> `$ref` to the auto-discovered `User` schema, `User::all()` -> array of it). Explicit `#[Response]` attributes win over `#[ApiResponse]` for the same status.
 - **Warnings**: Duplicate definition/template names, circular definitions or templates, unresolved references, and property-level `#[SchemaField]` on a class that defines several schemas (ignored) are reported through `DiscoveryReport`.
 
@@ -642,23 +642,25 @@ Parameters: `name = null` (required on class/method, defaults to the property na
 
 Target: class or controller method (repeatable). Class-level attributes define named response templates; method-level attributes define responses and can inherit a template with `ref`.
 
-Parameters: `name = null`, `ref = null`, `httpCode = 200`, `description = null`, plus named variadic `...$fields` for body properties.
+Parameters: `name = null`, `description = null`, `ref = null`, plus named variadic `...$fields` for body properties.
 
 ```php
-#[ApiResponse(name: 'success', httpCode: 200, status: 200, message: null, data: 'any')]
+#[ApiResponse(name: 'success', status: 200, message: null, data: 'any')]
 class ResponseTemplates {}
 
 #[ApiResponse(ref: 'success', data: [User::class])]
 public function listUsers(): void {}
 
-#[ApiResponse(ref: 'success', httpCode: 201, status: 201, message: 'Created', data: User::class)]
+#[ApiResponse(ref: 'success', status: 201, message: 'Created', data: User::class)]
 public function createUser(): void {}
 
 #[ApiResponse(ref: 'success', data: ['merge' => [User::class, 'UserStats']])]
 public function getUserWithStats(): void {}
 ```
 
-- `ref` merges the named template's fields with the method's fields (method fields win); `httpCode`/`description` are inherited from the template unless passed on the method.
+- Class-level `name` is required; method-level `ref` is required and points to a template, so templates act as wrappers. An unknown template or missing `ref` reports a warning.
+- `ref` merges the named template's fields with the method's fields (method fields win); `description` is inherited from the template unless passed on the method.
+- Method-level responses resolve under HTTP status `200`. To emit another status, use `#[Response]`, a configured `response_macros` entry, or `crud_semantics.success_status`.
 - Field values map to schemas as follows: `null` -> `{ nullable: true, example: null }`; `'string'`/`'integer'`/`'number'`/`'boolean'`/`'array'`/`'object'` -> type keywords; `'any'` -> `{}`; scalar literals -> typed schema with `example`; `User::class` or a definition name -> `$ref`; `[User::class]` -> array with `$ref` items; `['merge' => [...]]` -> merged object properties.
 - Class-level templates are also exposed as macro configs when no `response_macros` entry uses that name, so `response()->success(...)` calls are inferred automatically.
 - Explicit `#[Response]` attributes for the same status take precedence over `#[ApiResponse]`.

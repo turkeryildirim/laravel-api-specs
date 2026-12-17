@@ -14,7 +14,7 @@ use Turker\LaravelApiSpecs\Report\DiscoveryReport;
  * Collects class-level `ApiResponse` templates and turns variadic field declarations into OpenAPI schemas.
  *
  * @phpstan-type TemplateEntry array{attribute: ApiResponse, arguments: array<int|string, mixed>}
- * @phpstan-type ResolvedTemplate array{fields: array<int|string, mixed>, httpCode: int, description: string|null}
+ * @phpstan-type ResolvedTemplate array{fields: array<int|string, mixed>, description: string|null}
  */
 class ResponseTemplateRegistry
 {
@@ -101,7 +101,7 @@ class ResponseTemplateRegistry
             }
 
             $configs[$name] = [
-                'status' => $resolved['httpCode'],
+                'status' => 200,
                 'envelope' => $this->buildSchema($resolved['fields']),
                 'data_argument' => 0,
                 'data_property' => 'data',
@@ -113,12 +113,11 @@ class ResponseTemplateRegistry
 
     /**
      * @param array<int|string, mixed> $explicitArguments Named constructor arguments passed on the method attribute.
-     * @return array{httpCode: int, description: string|null, schema: array<string, mixed>}
+     * @return array{description: string|null, schema: array<string, mixed>}
      */
     public function resolve(ApiResponse $attribute, array $explicitArguments = []): array
     {
         $baseFields = [];
-        $templateHttpCode = null;
         $templateDescription = null;
 
         $ref = trim($attribute->ref ?? '');
@@ -128,21 +127,16 @@ class ResponseTemplateRegistry
                 $this->report->addWarning('response', "Unknown ApiResponse template: $ref");
             } else {
                 $baseFields = $template['fields'];
-                $templateHttpCode = $template['httpCode'];
                 $templateDescription = $template['description'];
             }
         }
 
         $fields = array_replace($baseFields, $attribute->fields);
-        $httpCode = array_key_exists('httpCode', $explicitArguments)
-            ? $attribute->httpCode
-            : ($templateHttpCode ?? $attribute->httpCode);
         $description = array_key_exists('description', $explicitArguments)
             ? $attribute->description
             : ($templateDescription ?? $attribute->description);
 
         return [
-            'httpCode' => $httpCode,
             'description' => $description,
             'schema' => $this->buildSchema($fields),
         ];
@@ -169,7 +163,6 @@ class ResponseTemplateRegistry
         $attribute = $entry['attribute'];
         $arguments = $entry['arguments'];
         $baseFields = [];
-        $parentHttpCode = null;
         $parentDescription = null;
 
         $ref = trim($attribute->ref ?? '');
@@ -182,16 +175,12 @@ class ResponseTemplateRegistry
                 );
             } else {
                 $baseFields = $parent['fields'];
-                $parentHttpCode = $parent['httpCode'];
                 $parentDescription = $parent['description'];
             }
         }
 
         return [
             'fields' => array_replace($baseFields, $attribute->fields),
-            'httpCode' => array_key_exists('httpCode', $arguments)
-                ? $attribute->httpCode
-                : ($parentHttpCode ?? $attribute->httpCode),
             'description' => array_key_exists('description', $arguments)
                 ? $attribute->description
                 : ($parentDescription ?? $attribute->description),

@@ -24,7 +24,7 @@ class SchemaController
     }
 
     #[ApiResponse(
-        httpCode: 422,
+        ref: 'error',
         description: 'Validation failed',
         status: 422,
         message: 'string',
@@ -52,7 +52,6 @@ class SchemaController
 
     #[ApiResponse(
         ref: 'success',
-        httpCode: 201,
         status: 201,
         message: 'Kullanıcı başarıyla oluşturuldu',
         data: User::class,
@@ -63,7 +62,6 @@ class SchemaController
 
     #[ApiResponse(
         ref: 'error',
-        httpCode: 404,
         status: 404,
         code: 'USER_NOT_FOUND',
         message: 'Kullanıcı bulunamadı',
@@ -74,6 +72,11 @@ class SchemaController
 
     #[ApiResponse(ref: 'raw')]
     public function rawPayload(): void
+    {
+    }
+
+    #[ApiResponse(data: User::class)]
+    public function missingRef(): void
     {
     }
 

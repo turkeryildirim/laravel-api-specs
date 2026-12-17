@@ -7,7 +7,7 @@ namespace Turker\LaravelApiSpecs\Attributes;
 use Attribute;
 
 /**
- * Declares a response template on a class or an inline response on a controller method.
+ * Declares a response template on a class or a response wrapper on a controller method.
  *
  * Additional named arguments are collected as response body fields.
  */
@@ -19,9 +19,8 @@ class ApiResponse
 
     public function __construct(
         public ?string $name = null,
-        public ?string $ref = null,
-        public int $httpCode = 200,
         public ?string $description = null,
+        public ?string $ref = null,
         mixed ...$fields,
     ) {
         $this->fields = $fields;

@@ -1192,20 +1192,25 @@ class DiscoveryEngine
                 continue;
             }
 
+            if (trim($instance->ref ?? '') === '') {
+                $this->report->addWarning(
+                    'response',
+                    'Method-level ApiResponse requires a ref to a template',
+                );
+                continue;
+            }
+
             $resolved = $this->responseTemplates->resolve(
                 $instance,
                 $reflectionAttribute->getArguments(),
             );
 
-            $status = $resolved['httpCode'];
             $description = $resolved['description'];
             if ($description === null || $description === '') {
-                $description = $status < 400
-                    ? 'Success'
-                    : (SymfonyResponse::$statusTexts[$status] ?? 'Error');
+                $description = 'Success';
             }
 
-            $responses[(string) $status] = [
+            $responses['200'] = [
                 'description' => $description,
                 'content' => ['application/json' => ['schema' => $resolved['schema']]],
             ];

@@ -8,14 +8,13 @@ use Turker\LaravelApiSpecs\Attributes\ApiResponse;
 
 #[ApiResponse(
     name: 'success',
-    httpCode: 200,
     status: 200,
     message: null,
     data: 'any',
 )]
 #[ApiResponse(
     name: 'error',
-    httpCode: 400,
+    description: 'Error',
     status: 'integer',
     code: 'string',
     message: 'string',
@@ -23,7 +22,6 @@ use Turker\LaravelApiSpecs\Attributes\ApiResponse;
 )]
 #[ApiResponse(
     name: 'raw',
-    httpCode: 200,
     data: 'any',
     meta: 'any',
 )]

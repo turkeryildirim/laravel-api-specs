@@ -1,5 +1,12 @@
 # Changelog
 
+## [v2.1.0] - 2026-12-17
+
+- Merge pull request #7 from turkeryildirim/dev
+- refactor: remove httpCode from ApiResponse and require template refs
+- docs: document schema attributes, response templates and macro inference
+- feat: add attribute-driven schemas and response templates with model inference
+
 ## [v2.0.0] - 2026-12-17
 
 - Merge pull request #6 from turkeryildirim/dev

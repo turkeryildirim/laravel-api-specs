@@ -35,7 +35,8 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 #### OpenAPI Discovery Flow (`discoverOpenApi()`)
 
 1. **Route Collection**: Calls `RouteDiscovery::discover()` to obtain normalized route descriptors.
-2. **Path & Operation Construction (`buildPaths()`)**:
+2. **Schema Definition Collection (`collectSchemaDefinitions()`)**: Before path building, scans `scan.schemas` (defaults to `app/`; `[]` disables) via `SchemaRegistry::collectDirectories()` and `ResponseTemplateRegistry::collectDirectories()`, and always collects `#[DefineSchema]`/`#[SchemaField]` and class-level `#[ApiResponse]` templates from controller classes and methods of discovered routes.
+3. **Path & Operation Construction (`buildPaths()`)**:
    - Iterates each route and its HTTP methods.
    - Disambiguates `operationId` via `resolveOperationId()`: appends `.strtolower($method)` when a route has multiple HTTP methods, and appends `.2`, `.3`, etc. on collisions. Empty or `null` `operation_id` values omit `operationId`.
    - Builds each operation (`buildOperation()`):
@@ -46,8 +47,10 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
      - Builds `responses` via `buildResponses()`.
      - Uses explicit `#[Operation(security: ...)]` when present. Otherwise discovers operation `security` via `MiddlewareDiscovery::discoverSecurity()` when `autoDiscoveryEnabled` is `true` and inherits root security when no operation security is set. Explicit `security: []` is retained.
      - Strips `null` and `[]` top-level keys from the operation array before attaching security.
-3. **Response Resolution (`buildResponses()`)**:
-   - Checks explicit `#[Response]` attributes on the controller method first (`getExplicitResponses()`). Within each `#[Response]`, precedence is: `schemaOverride` -> `resource` (parsed via `parseResourceReturnType()`) -> `schema` (`#/components/schemas/<name>`).
+4. **Response Resolution (`buildResponses()`)**:
+   - Explicit `#[Response]` attributes are resolved by `getExplicitResponses()`, and `#[ApiResponse]` attributes by `getApiResponses()`; for the same status, explicit `#[Response]` wins (`array_replace($apiResponses, $explicitResponses)`). Within each `#[Response]`, precedence is: `schemaOverride` -> `resource` (parsed via `parseResourceReturnType()`) -> `schema` (resolved through `SchemaRegistry::reference()`, falling back to a literal `#/components/schemas/<name>`).
+   - `#[ApiResponse]` attributes are handed to `ResponseTemplateRegistry::resolve()`: the referenced template's variadic fields are merged with the method's fields (`httpCode`/`description` inherited unless explicitly passed), and each field value is converted into a property schema (`null` -> nullable/example null, type keywords, `'any'` -> `{}`, scalars with example, class/definition names -> `$ref`, `[Class]` -> array items, `['merge' => [...]]` -> merged properties).
+   - Macro call analysis uses `activeMacros()`: configured `response_macros` entries win, while `#[ApiResponse]` templates whose name matches a macro supply missing macro configs (`envelope`, status, `data_property`). Eloquent model queries in the data argument (`User::findOrFail(...)`, `User::all()`, `User::where(...)->get()`) produce model `$ref` / array-of-model schemas via `SchemaRegistry::reference()`.
    - Then, when `api-spec.response_macros` is non-empty and `autoDiscoveryEnabled` is `true`, `ResponseMacroParser` reads `response()->macro(...)` / `Response::macro(...)` calls in the method's `return` statements (`buildMacroResponses()`). A call with status below 400 replaces the default response; calls with status 400 or higher are added to it. Same-status schemas are deduplicated and combined with `oneOf`. Resource classes found there are registered by `buildComponents()`.
    - Otherwise uses `crud_semantics.success_status`: status `204` returns `'No content'`.
    - If `return_type` is a `ResourceCollection` subclass, wraps `parseResourceReturnType()` (or `new stdClass()`) in `{ type: 'object', properties: { data: { type: 'array', items: ... } } }`.
@@ -56,12 +59,14 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
    - `parseResourceReturnType()` calls `ResourceParser::parse()` and falls back to reflecting a non-empty static `$wrap` property on the resource class (`{ type: 'object', properties: { $wrap: stdClass } }`).
    - Finally, when `api-spec.shared_responses` is non-empty and the method has no `#[Response]` attributes, `addSharedResponses()` appends configured responses whose `when` conditions (`middleware` fnmatch, `request_body`, `methods`) match, skipping statuses the operation already has.
    - Macro data descriptors become schemas in `buildDataSchema()`: method chains on the data argument are unwrapped by `ResponseMacroParser`, and `ResourceCollection` subclasses go through `buildCollectionSchema()` (`ResourceParser::collectedClass()` resolves `$collects` or the naming convention). Named macro arguments are mapped via `data_parameter` / `status_parameter`, defaulting to the parameter names of the registered macro closure (`macroParameterNames()`).
-4. **Components Construction (`buildComponents()`)**:
+5. **Components Construction (`buildComponents()`)**:
    - When `autoDiscoveryEnabled` is `true`:
      - Scans `scan.models` (defaults to `[app_path('Models')]`) via `ModelDiscovery::discoverAll()`.
      - Scans `scan.resources` (defaults to `[]`) via `ClassFileScanner` and `addResourceSchema()`.
-   - Across all routes (even when `autoDiscoveryEnabled` is `false`), calls `addResourceSchema()` for `return_type` and every `#[Response(resource: ...)]` class.
+     - Collects `scan.schemas` definitions and response templates through `SchemaRegistry` and `ResponseTemplateRegistry` (already collected before paths; guarded against duplicate collection).
+   - Across all routes (even when `autoDiscoveryEnabled` is `false`), collects controller class/method definitions and calls `addResourceSchema()` for `return_type`, macro resource classes and every `#[Response(resource: ...)]` class. Model schemas referenced by macro calls or `#[ApiResponse]` fields are registered lazily in `SchemaRegistry` during path building.
    - `addResourceSchema()` skips `ResourceCollection` subclasses (inlined per endpoint), deduplicates by `$reflection->getShortName()`, and registers parsed schemas under `components.schemas`.
+   - `SchemaRegistry::loadBase()` receives the discovered model/resource schemas and class aliases, then `resolveAll()` resolves every `DefineSchema` definition (merge/omit/pick/override, `allOf`, model/resource/form-request references) and the final registry schemas become `components.schemas`.
    - Attaches `MiddlewareDiscovery::getSecuritySchemes()` under `components.securitySchemes` when non-empty.
    - Merges configured `openapi.components.schemas` and `securitySchemes` into the same discovery result used by
      OpenAPI and Postman. Explicit definitions win collisions with a warning. Invalid component names and
@@ -85,7 +90,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
   - Iterates `$router->getRoutes()->getRoutes()`, skipping fallback routes and routes matching `api-spec.route_blocklist` via `Str::is()` (recording a `'routes'` warning on blocklist matches).
   - Resolves `Controller@method` strings or invokable controller classes implementing `__invoke` (logging a warning and skipping closures or invalid actions).
   - Excludes routes whose controller class or method carries `#[ExcludeRoute]`.
-  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[PathParameter]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`).
+  - When `auto_discovery` is `false`, skips routes lacking explicit metadata (`getDocComment()`, `#[Operation]`, `#[PathParameter]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, `#[Response]`, or `#[ApiResponse]`).
   - Strips `HEAD` from route HTTP methods; maps CRUD semantics (`index` -> `200` collection, `store` -> `201`, `destroy` -> `204`, default -> `200`).
   - Extracts path parameters with PHP parameter type mapping (`int` -> `integer`, `float` -> `number`, `bool` -> `boolean`, default `string`) and `route->wheres` regex patterns.
   - Detects `FormRequest` parameter classes, `JsonResource`/`ResourceCollection` return types (including `ReflectionUnionType`), gathered middleware, PHPDoc summary/description/`@deprecated`, and `#[Operation]` overrides.
@@ -108,6 +113,18 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
        `required_if` rules add `if`/`then` schemas on the containing object, including wildcard array items.
        Cross-object conditions, conditions on wildcard values, and `Rule::requiredIf` objects produce warnings.
        Numeric-string comparison uses explicit candidate values and cannot reproduce every loose comparison.
+
+- **[`SchemaRegistry`](../src/Discovery/SchemaRegistry.php)**:
+  - Collects `#[DefineSchema]` / `#[SchemaField]` attributes from scanned directories (`collectDirectories()`), controller classes (`collectClass()`, including property-level fields) and methods (`collectMethod()`, grouping fields with the preceding `DefineSchema`).
+  - Registers model/resource/form-request schemas on demand (`resolveReference()` / `discoverClassSchema()`) and exposes `reference()` for `$ref` generation. Models use `ModelDiscovery`, resources use `ResourceParser`, form requests use `FormRequestDiscovery`.
+  - Resolves definitions: merges source `properties`/`required` lists (unless `allOf` is set, in which case `$ref`s plus an inline local object are emitted), applies `omit`/`pick`, overrides with local fields, infers property types/nullability, and applies field constraints/examples. Warnings cover duplicate definitions, circular definitions, unresolved sources/references, and ambiguous property-level fields.
+  - `loadBase()` seeds already-discovered model/resource schemas and their class aliases without self-collisions; component name collisions across sources warn and keep the first schema.
+
+- **[`ResponseTemplateRegistry`](../src/Discovery/ResponseTemplateRegistry.php)**:
+  - Collects class-level `#[ApiResponse]` templates from scanned directories and controller classes; rejects missing/duplicate template names with warnings.
+  - Resolves template inheritance via `ref` with cycle detection and merges variadic field arrays (`array_replace`), inheriting `httpCode`/`description` when not explicitly passed on the method attribute.
+  - Converts field values to OpenAPI property schemas (scalars, null, type keywords, `'any'`, class/definition refs, array items, and `merge` sources via `SchemaRegistry`).
+  - Exposes templates as fallback macro configs (`macroConfigs()`) so response macro calls are inferred without method attributes when no `response_macros` entry exists.
 
 - **[`ModelDiscovery`](../src/Discovery/ModelDiscovery.php)**:
   - Memoizes discovered schemas in `$discovered` per class name; skips non-`Model` and abstract classes; instantiates via `newInstanceWithoutConstructor()`.
@@ -132,7 +149,7 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 
 ## AST Parsing (`ResponseMacroParser`)
 
-[`ResponseMacroParser`](../src/AST/ResponseMacroParser.php) parses the controller file, resolves names with `NameResolver`, and for each configured macro call in a `return` (including ternary branches) unwraps method chains on the result, follows `$this->`/`self::`/`static::` helper calls into the controller's own methods (depth limit 5, visited set against cycles), and returns the macro name, the literal status (fixed or from the status argument) and a data descriptor (`none`, `unknown`, `scalar`, `resource`, `collection`, `list`, `object`). `DiscoveryEngine` turns descriptors into schemas.
+[`ResponseMacroParser`](../src/AST/ResponseMacroParser.php) parses the controller file, resolves names with `NameResolver`, and for each configured macro call in a `return` (including ternary branches) unwraps method chains on the result, follows `$this->`/`self::`/`static::` helper calls into the controller's own methods (depth limit 5, visited set against cycles), and returns the macro name, the literal status (fixed or from the status argument) and a data descriptor (`none`, `unknown`, `scalar`, `resource`, `collection`, `model`, `list`, `object`). Eloquent model static queries (`findOrFail`, `first`, `create`, `all`, `get`, `paginate`, ...) on the data argument produce a `model` descriptor with a collection flag. `DiscoveryEngine` turns descriptors into schemas.
 
 ## AST Parsing (`PhpDocShapeParser`)
 
@@ -186,6 +203,9 @@ When optional collaborators are omitted, `DiscoveryEngine` instantiates defaults
 - [`HeaderParameter`](../src/Attributes/HeaderParameter.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares OpenAPI request headers using the query parameter schema fields. Postman serializes header examples in simple style.
 - [`RequestBody`](../src/Attributes/RequestBody.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares media types and schemas for an explicit request body, including composed schemas and schema references.
 - [`Response`](../src/Attributes/Response.php) (`TARGET_METHOD | IS_REPEATABLE`): Declares explicit status responses with `description`, `resource`, `schema`, `schemaOverride`, and status-specific `headers`.
+- [`DefineSchema`](../src/Attributes/DefineSchema.php) (`TARGET_CLASS | TARGET_METHOD | IS_REPEATABLE`): Declares reusable component schemas with `name`, `description`, `merge`, `omit`, `pick`, and `allOf`.
+- [`SchemaField`](../src/Attributes/SchemaField.php) (`TARGET_CLASS | TARGET_METHOD | TARGET_PROPERTY | IS_REPEATABLE`): Declares schema fields with optional type/format/description/required/nullable/example, references (`ref`, `items`), enums, and validation constraints.
+- [`ApiResponse`](../src/Attributes/ApiResponse.php) (`TARGET_CLASS | TARGET_METHOD | IS_REPEATABLE`): Declares named response templates on classes and inline responses on methods, with `httpCode`, `description`, and variadic named body fields.
 - [`ExcludeRoute`](../src/Attributes/ExcludeRoute.php) (`TARGET_METHOD | TARGET_CLASS`): Excludes a controller class or action method from discovery.
 - [`AsyncApiChannel`](../src/Attributes/AsyncApiChannel.php) (`TARGET_CLASS | TARGET_METHOD | IS_REPEATABLE`): Declares an explicit AsyncAPI channel (`address`, `action`, `description`, `messageSchema`).
 

@@ -132,7 +132,7 @@ The `auto_discovery` flag in `config/api-spec.php` controls how aggressively the
 
 - **`auto_discovery = true` (default)**: Discovers all non-fallback, non-blocklisted controller routes and infers tags, `operationId`, `FormRequest` request bodies, `JsonResource` response schemas, Eloquent model schemas, middleware security schemes, and convention-based events/observers.
 - **`auto_discovery = false` (explicit mode)**:
-  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[PathParameter]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, or `#[Response]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
+  - **OpenAPI / Postman**: Only routes whose controller method has explicit metadata—a PHPDoc block or at least one of `#[Operation]`, `#[PathParameter]`, `#[QueryParameter]`, `#[HeaderParameter]`, `#[RequestBody]`, `#[Response]`, or `#[ApiResponse]`—are included. Automatic tag extraction, `Tag.method` `operationId` generation, `FormRequest` body inference, `JsonResource` return-type inference, middleware security mapping, model scanning, and resource directory scanning are disabled. Explicit attributes, PHPDoc summary/description/`@deprecated`, path parameters, named route `operationId`s, and `JsonResource` schemas referenced via `#[Response(resource: ...)]` or method return types on included routes still appear.
   - **AsyncAPI**: Convention-based event and observer discovery is disabled, while `#[AsyncApiChannel]` attribute discovery **remains active in both `auto_discovery = true` and `auto_discovery = false` modes**.
 
 ### Routes, Path Parameters, Operation IDs & CRUD Semantics
@@ -238,13 +238,14 @@ Apps that build every response through `Response::macro(...)` can declare those 
 - The macro's `envelope` schema is emitted as the response body and the argument named by `data_argument` fills the envelope property `data_property`: `new XResource(...)` / `XResource::make(...)` becomes the resource schema, `XResource::collection(...)` an array of it, a literal array an object with the literal keys (scalar value types inferred, anything else unspecified), no argument or `null` becomes `{ type: "null" }`, and any other expression is left unspecified.
 - Chained calls on the result (`response()->success(...)->header(...)->withHeaders(...)`) are unwrapped to the macro call.
 - A `return $this->helper(...)`, `self::helper(...)` or `static::helper(...)` is followed into that method of the same controller (private, protected, inherited and trait methods included) and its return statements are analyzed the same way, up to 5 levels deep; cycles are cut and a helper without a macro call contributes nothing.
-- Method chains on the data argument (`(new WalletResource($w))->additional(...)`) are unwrapped down to the `new X(...)` / `X::make(...)` / `X::collection(...)` call.
+- Method chains on the data argument (`(new WalletResource($w))->additional(...)`) are unwrapped down to the `new X(...)` / `X::make(...)` / `X::collection(...)` call. Eloquent model queries on the argument (`User::findOrFail(...)`, `User::create(...)`, `User::all()`, `User::where(...)->get()`, ...) become `$ref` to the auto-discovered model schema, or `type: array` with that item schema for collection queries.
 - `ResourceCollection` subclasses resolve the collected resource from `$collects`, else from Laravel's naming convention (`WalletCollection` -> `Wallet` or `WalletResource` in the same namespace). A collection that overrides `toArray()` with a literal array is parsed like a resource (`$this->collection` becomes an array of the collected resource); otherwise the data is an array of the collected resource.
 - Named arguments are mapped to the macro's parameters. The parameter names are read by reflection from the registered macro closure at the configured `data_argument` / `status_argument` position; `data_parameter` / `status_parameter` override or replace that (for macros not registered at generation time). A missing data argument means `null`.
 - The status comes from `status`, or from the literal integer at `status_argument` (positional or by name); a macro call whose status is not a literal is skipped.
 - A call with status below 400 replaces the CRUD default status and body (`store` 201, `destroy` 204 and so on). Calls with status 400 or higher are added next to the default success response, which stays when no success macro call is found.
 - Several calls with the same status are merged: identical schemas collapse, different ones are combined with `oneOf`.
 - `#[Response]` attributes still replace everything. With `auto_discovery` set to `false`, macro calls are not analyzed, like return type inference.
+- Class-level `#[ApiResponse(name: 'success', ...)]` templates act as macro definitions when no `response_macros` config entry uses the same name, so `response()->success(...)` can be inferred without adding anything to the controller method.
 
 ```php
 'response_macros' => [
@@ -325,6 +326,74 @@ would recurse, and a nullable recursive reference can produce `null`. When a req
 finite example, the request body example is omitted and a warning is reported.
 Additional validation constraints alongside `$ref` are reported when generating Postman examples.
 
+### Attribute-Driven Schemas & `ApiResponse`
+
+Automatic inference stays the first choice: Eloquent models are discovered from `scan.models` without `#[DefineSchema]`, resources/form requests are parsed from their source, and response macro calls are inferred from controller bodies. The attributes below only fill the gaps—reusable schemas, custom combinations, or responses that cannot be inferred.
+
+```php
+use App\Models\User;
+use Turker\LaravelApiSpecs\Attributes\ApiResponse;
+use Turker\LaravelApiSpecs\Attributes\DefineSchema;
+use Turker\LaravelApiSpecs\Attributes\SchemaField;
+
+// Global response templates; usable via #[ApiResponse(ref: ...)] or as macro names.
+#[ApiResponse(name: 'success', httpCode: 200, status: 200, message: null, data: 'any')]
+#[ApiResponse(name: 'error', httpCode: 400, status: 'integer', code: 'string', message: 'string', data: null)]
+class ResponseTemplates {}
+
+#[DefineSchema(name: 'Address', description: 'Kullanıcı adres bilgisi')]
+class AddressSchema
+{
+    #[SchemaField(example: 'İstanbul')]
+    public string $city;
+
+    #[SchemaField(nullable: true, example: '34710')]
+    public ?string $postalCode;
+}
+
+#[DefineSchema(
+    name: 'DetailedUser',
+    merge: [User::class, 'Timestamps', 'AuditMeta'],
+    omit: ['remember_token', 'email_verified_at'],
+)]
+#[SchemaField(name: 'full_name', type: 'string', example: 'Ahmet Yılmaz')]
+#[SchemaField(name: 'email', type: 'string', description: 'Güncellenmiş açıklama')]
+class DetailedUserSchema {}
+
+#[DefineSchema(name: 'AdminUser', allOf: [User::class, 'AuditMeta'])]
+#[SchemaField(name: 'permissions', type: 'array', items: 'string', example: ['users.manage'])]
+class AdminUserSchema {}
+
+class UserController
+{
+    // No attribute needed: the success template and model are inferred from the macro call.
+    public function getUser(int $id)
+    {
+        return response()->success(User::findOrFail($id));
+    }
+
+    // Minimal attribute: only the data override is declared; status/message come from 'success'.
+    #[ApiResponse(ref: 'success', data: User::class)]
+    public function userWithStats()
+    {
+        return response()->success(User::findOrFail(1));
+    }
+
+    #[DefineSchema(name: 'InlinePing')]
+    #[SchemaField(name: 'message', type: 'string', required: true, example: 'pong')]
+    #[ApiResponse(ref: 'success', data: 'InlinePing')]
+    public function ping(): void {}
+}
+```
+
+- **Collection & resolution order**: `scan.schemas` (defaults to `app/`; `[]` disables directory scanning) is scanned for classes carrying `#[DefineSchema]` and class-level `#[ApiResponse]` templates. Controller class and method definitions are always collected from routes. Models, resources and form requests are resolved lazily into the same `SchemaRegistry` by class name, so a model needs no `DefineSchema` to be referenced. Definitions can reference them with `ref:` / `merge:` / `allOf:`.
+- **Fields**: `#[SchemaField]` on a typed property infers `type` and `nullable` from the property declaration; `name` defaults to the property name. On a class or method, `name` is required and groups with the preceding `#[DefineSchema]` in source order. Fields added on a definition override merged fields of the same name. A non-nullable field is required unless `required: false` is given.
+- **References**: `#[SchemaField(ref: User::class)]` emits `{ "$ref": "#/components/schemas/User" }`; a definition name such as `'Address'` works the same way. `items:` accepts a primitive type, enum class, definition name or model/resource/form-request class for array fields.
+- **Merge / omit / pick**: `merge:` flattens `properties` and `required` from the listed sources in order; `omit:` removes fields afterwards; `pick:` keeps only the listed keys. `allOf:` takes precedence over `merge:` (a warning is reported if both are set) and emits `{ "allOf": [ { "$ref": ... }, ..., { "type": "object", "properties": { ... } } ] }` with local fields in the trailing inline object.
+- **`#[ApiResponse]` templates**: Class-level attributes with `name:` register reusable body templates. `httpCode`, `description` and named variadic fields (`status: 200`, `message: null`, `data: User::class`, ...) are merged with the template named by `ref:`; method arguments override template fields. Value conversion: scalars become typed fields with `example`, `null` becomes `nullable: true` with `example: null`, `'any'` becomes `{}`, a model/definition class becomes `$ref`, `[User::class]` becomes an array of `$ref`, and `['merge' => [User::class, 'AuditMeta']]` merges schema properties.
+- **Macro integration**: configured `response_macros` win; any `#[ApiResponse]` template whose name matches a macro call (`response()->success(...)`) supplies that macro's envelope/status when no config entry exists. The macro data argument can be a resource, a literal array, or an Eloquent model query (`User::findOrFail(...)` -> `$ref` to the auto-discovered `User` schema, `User::all()` -> array of it). Explicit `#[Response]` attributes win over `#[ApiResponse]` for the same status.
+- **Warnings**: Duplicate definition/template names, circular definitions or templates, unresolved references, and property-level `#[SchemaField]` on a class that defines several schemas (ignored) are reported through `DiscoveryReport`.
+
 ### Events & Observers (AsyncAPI)
 
 `EventDiscovery` scans the directories configured under `scan.events` and `scan.observers`:
@@ -349,6 +418,9 @@ infers, and any one of them on a controller method also includes that route in e
 | [`#[HeaderParameter]`](#headerparameter) | Method (repeatable) | Request headers |
 | [`#[RequestBody]`](#requestbody) | Method | Full request body, replacing the `FormRequest` inference |
 | [`#[Response]`](#response) | Method (repeatable) | Response status codes, schemas, and headers |
+| [`#[DefineSchema]`](#defineschema) | Class or method (repeatable) | Reusable component schema, merging, picking/omitting, and `allOf` composition |
+| [`#[SchemaField]`](#schemafield) | Class, method, or property (repeatable) | Field metadata, inferred types, examples, constraints, and references |
+| [`#[ApiResponse]`](#apiresponse) | Class or method (repeatable) | Response templates and per-method responses built from variadic body field declarations |
 | [`#[ExcludeRoute]`](#excluderoute) | Class or method | Removes routes from the generated specs |
 | [`#[AsyncApiChannel]`](#asyncapichannel) | Class or method (repeatable) | Explicit AsyncAPI channels |
 
@@ -541,9 +613,55 @@ Parameters: `status = 200`, `description = null`, `resource = null`, `schema = n
 
 - When `schemaOverride` is provided, it is used directly as the response schema.
 - When `resource` is a `JsonResource` class, `ResourceParser` parses it for the response and registers the resource in `components.schemas` (if not a `ResourceCollection`).
-- When `schema` is provided, it emits `['$ref' => '#/components/schemas/' . $schema]`.
+- When `schema` is provided, it is resolved through `SchemaRegistry` (models, resources, form requests, and `#[DefineSchema]` names) to `['$ref' => '#/components/schemas/<name>']`, falling back to a literal `$ref` when unresolved.
 - `headers` maps names to OpenAPI Header Objects for that response status. Duplicate names are matched
   case-insensitively and the first is retained. `Content-Type` is ignored with a warning as required by OpenAPI.
+
+### `#[DefineSchema]`
+
+Target: class or controller method (repeatable). Registers a component schema under `components.schemas`.
+
+Parameters: `name` (string, required), `description = null`, `merge = []`, `omit = []`, `pick = null`, `allOf = []`.
+
+- `merge` flattens the `properties` and `required` lists of each resolved source (model class, resource class, form request class, or a definition name) in order.
+- `omit` removes the listed field names after merging; `pick` keeps only the listed field names (when not `null`).
+- `allOf` emits `$ref` entries and remains composed instead of flattening; local `#[SchemaField]` definitions are appended as an inline object when present. If both `merge` and `allOf` are given, `allOf` wins and a warning is reported.
+- Class-level `#[SchemaField]` attributes group with the closest preceding `#[DefineSchema]` in source order. Property-level `#[SchemaField]` attributes apply when the class defines a single schema; if several are defined, they are ignored with a warning.
+
+### `#[SchemaField]`
+
+Target: class, controller method, or typed property (repeatable). Declares one field of the nearest `#[DefineSchema]`.
+
+Parameters: `name = null` (required on class/method, defaults to the property name on properties), `type = null`, `format = null`, `description = null`, `required = null`, `nullable = false`, `example = null`, `ref = null`, `items = null`, `enum = null`, `minimum = null`, `maximum = null`, `minLength = null`, `maxLength = null`, `pattern = null`.
+
+- Without `type`, the field schema is inferred from the PHP property type (`int`, `float`, `string`, `bool`, `array`, `object`, enums, `DateTimeInterface`, and registered class references). `?T` and `nullable: true` emit nullable types (`anyOf` with `{ "type": "null" }` for `$ref`s).
+- `ref` resolves a class or definition name to a `$ref`. `items` works with `type: 'array'` and accepts primitives, enums, definition names, or class names.
+- `required` defaults to `true` unless the field is nullable; a merged field's required state is overridden accordingly.
+
+### `#[ApiResponse]`
+
+Target: class or controller method (repeatable). Class-level attributes define named response templates; method-level attributes define responses and can inherit a template with `ref`.
+
+Parameters: `name = null`, `ref = null`, `httpCode = 200`, `description = null`, plus named variadic `...$fields` for body properties.
+
+```php
+#[ApiResponse(name: 'success', httpCode: 200, status: 200, message: null, data: 'any')]
+class ResponseTemplates {}
+
+#[ApiResponse(ref: 'success', data: [User::class])]
+public function listUsers(): void {}
+
+#[ApiResponse(ref: 'success', httpCode: 201, status: 201, message: 'Created', data: User::class)]
+public function createUser(): void {}
+
+#[ApiResponse(ref: 'success', data: ['merge' => [User::class, 'UserStats']])]
+public function getUserWithStats(): void {}
+```
+
+- `ref` merges the named template's fields with the method's fields (method fields win); `httpCode`/`description` are inherited from the template unless passed on the method.
+- Field values map to schemas as follows: `null` -> `{ nullable: true, example: null }`; `'string'`/`'integer'`/`'number'`/`'boolean'`/`'array'`/`'object'` -> type keywords; `'any'` -> `{}`; scalar literals -> typed schema with `example`; `User::class` or a definition name -> `$ref`; `[User::class]` -> array with `$ref` items; `['merge' => [...]]` -> merged object properties.
+- Class-level templates are also exposed as macro configs when no `response_macros` entry uses that name, so `response()->success(...)` calls are inferred automatically.
+- Explicit `#[Response]` attributes for the same status take precedence over `#[ApiResponse]`.
 
 ### `#[ExcludeRoute]`
 
@@ -668,6 +786,7 @@ return [
         'events' => null,
         'observers' => null,
         'resources' => null,
+        'schemas' => null,
     ],
 
     // Keys also match parameterized variants by prefix before ':' (e.g., auth:sanctum matches auth:api-token).
@@ -685,8 +804,8 @@ return [
 - **Runtime URL and title resolution**: Leaving `openapi.servers[0].url` or `postman.variable[0].value` (`base_url`) as `null` resolves `config('app.url', 'http://localhost')` at generation time. Default titles (`'Laravel API'`, `'Laravel Async API'`, `'Laravel API Collection'`) resolve dynamically from `config('app.name', 'Laravel API')`.
 - **Recursive config merging**: The service provider recursively merges associative arrays while replacing list arrays wholesale. Overriding `openapi.info.title` preserves sibling `openapi.info` keys; overriding `route_blocklist` or `openapi.servers` replaces that list.
 - **`scan` behavior (`null` vs `[]`)**:
-  - `null` scans `[app_path('Models')]`, `[app_path('Events')]`, and `[app_path('Observers')]` respectively (`resources` defaults to `[]` when `null`, since resources referenced by routes or `#[Response]` are already parsed automatically).
-  - `[]` explicitly disables directory scanning for that category.
+  - `null` scans `[app_path('Models')]`, `[app_path('Events')]`, and `[app_path('Observers')]` respectively (`resources` defaults to `[]` when `null`, since resources referenced by routes or `#[Response]` are already parsed automatically). An absent or `null` `schemas` entry scans `app_path()` for classes with `#[DefineSchema]`.
+  - `[]` explicitly disables directory scanning for that category (`schemas => []` still collects controller class/method definitions from routes).
 
 - **`response_macros` keys**: `status` (int) or `status_argument` (zero-based index of an integer-literal argument) selects the status, `status_parameter` / `data_parameter` name the parameters used for named arguments (default: read from the registered macro closure), `envelope` is a schema array (defaults to `type: object`), `data_argument` (default `0`, `null` for a macro without data) and `data_property` (default `'data'`, `null` to leave the envelope untouched) say where the data goes.
 

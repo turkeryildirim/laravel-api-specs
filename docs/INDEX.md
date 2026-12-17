@@ -26,20 +26,20 @@
 
 | Path | Purpose |
 |---|---|
-| [`config/api-spec.php`](../config/api-spec.php) | Default configuration (`auto_discovery`, `route_blocklist`, `openapi`, `asyncapi`, `postman`, `scan`, `middleware_map`). |
+| [`config/api-spec.php`](../config/api-spec.php) | Default configuration (`auto_discovery`, `route_blocklist`, `response_macros`, `shared_responses`, `openapi`, `asyncapi`, `postman`, `scan` including `schemas`, `middleware_map`). |
 | [`src/LaravelApiSpecsServiceProvider.php`](../src/LaravelApiSpecsServiceProvider.php) | Merges package config, registers Artisan commands, publishes `api-spec-config`, and registers `AboutCommand` metadata. |
 | [`src/AST/`](../src/AST) | Static AST analysis: `ResourceParser`, `PhpDocShapeParser` and `ModelAttributeTypes` for Laravel `JsonResource` classes (PHPDoc shapes, `@mixin` models, casts), `ResponseMacroParser` for response macro calls. |
-| [`src/Attributes/`](../src/Attributes) | PHP attributes for explicit OpenAPI and AsyncAPI metadata (`AsyncApiChannel`, `ExcludeRoute`, `HeaderParameter`, `Operation`, `PathParameter`, `QueryParameter`, `RequestBody`, `Response`). |
+| [`src/Attributes/`](../src/Attributes) | PHP attributes for explicit OpenAPI and AsyncAPI metadata (`ApiResponse`, `AsyncApiChannel`, `DefineSchema`, `ExcludeRoute`, `HeaderParameter`, `Operation`, `PathParameter`, `QueryParameter`, `RequestBody`, `Response`, `SchemaField`). |
 | [`src/Console/`](../src/Console) | Artisan spec generation commands (`spec:generate`, `spec:openapi`, `spec:asyncapi`, `spec:postman`). |
 | [`src/Contracts/`](../src/Contracts) | Package contracts (`SpecFormatterInterface`). Excluded from PHPUnit coverage instrumentation. |
-| [`src/Discovery/`](../src/Discovery) | Project introspection pipeline (`DiscoveryEngine`, `ClassFileScanner`, `RouteDiscovery`, `FormRequestDiscovery`, `ModelDiscovery`, `MiddlewareDiscovery`, `EventDiscovery`). |
+| [`src/Discovery/`](../src/Discovery) | Project introspection pipeline (`DiscoveryEngine`, `ClassFileScanner`, `RouteDiscovery`, `FormRequestDiscovery`, `ModelDiscovery`, `SchemaRegistry`, `ResponseTemplateRegistry`, `MiddlewareDiscovery`, `EventDiscovery`). |
 | [`src/Formatters/`](../src/Formatters) | Output serialization implementations (`JsonFormatter`, `YamlFormatter`). |
 | [`src/Report/`](../src/Report) | Diagnostic accumulator and console renderer (`DiscoveryReport`). |
 | [`src/Schema/OpenApi/`](../src/Schema/OpenApi) | OpenAPI 3.1 document builder (`OpenApiSpec`). |
 | [`src/Schema/AsyncApi/`](../src/Schema/AsyncApi) | AsyncAPI 3.1 document builder (`AsyncApiSpec`). |
 | [`src/Schema/Postman/`](../src/Schema/Postman) | Postman Collection v2.1 document builder (`PostmanCollection`). |
 | [`tests/TestCase.php`](../tests/TestCase.php) | Orchestra Testbench base class that loads `LaravelApiSpecsServiceProvider`. |
-| [`tests/Fixtures/`](../tests/Fixtures) | Reusable static test fixtures grouped by domain (`AST/`, `Discovery/`, `Engine/`, `Integration/`, `Macro/`). |
+| [`tests/Fixtures/`](../tests/Fixtures) | Reusable static test fixtures grouped by domain (`AST/`, `Discovery/`, `Engine/`, `Integration/`, `Macro/`, `Schemas/`). |
 | [`tests/Integration/`](../tests/Integration) | End-to-end integration tests exercising full spec generation pipelines. |
 | [`tests/Unit/`](../tests/Unit) | Unit test suites mirroring the `src/` directory layout. |
 | [`scripts/smoke-test-external.sh`](../scripts/smoke-test-external.sh) | External-project smoke test runner for `about` and spec generation commands. |

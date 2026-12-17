@@ -70,6 +70,7 @@ return [
         'events' => null,
         'observers' => null,
         'resources' => null,
+        'schemas' => null,
     ],
 
     // Keys also match parameterized variants by prefix before ':' (e.g., auth:sanctum matches auth:api-token).

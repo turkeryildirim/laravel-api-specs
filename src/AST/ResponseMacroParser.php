@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Turker\LaravelApiSpecs\AST;
 
+use Illuminate\Database\Eloquent\Model;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
@@ -281,9 +282,17 @@ class ResponseMacroParser
     private function describeExpr(Node\Expr $expr): array
     {
         if ($expr instanceof Node\Expr\MethodCall) {
+            $terminal = $expr->name instanceof Node\Identifier ? $expr->name->toString() : null;
             $base = $expr;
             while ($base instanceof Node\Expr\MethodCall) {
                 $base = $base->var;
+            }
+
+            if ($base instanceof Node\Expr\StaticCall && $terminal !== null) {
+                $model = $this->modelClass($base->class);
+                if ($model !== null) {
+                    return $this->describeModelCall($model, $terminal);
+                }
             }
 
             return $base instanceof Node\Expr\New_ || $base instanceof Node\Expr\StaticCall
@@ -321,6 +330,10 @@ class ResponseMacroParser
             && $expr->name instanceof Node\Identifier
         ) {
             $method = $expr->name->toString();
+            $model = $this->modelClass($expr->class);
+            if ($model !== null) {
+                return $this->describeModelCall($model, $method);
+            }
             if ($method === 'collection') {
                 return ['kind' => 'collection', 'class' => $expr->class->toString()];
             }
@@ -334,6 +347,34 @@ class ResponseMacroParser
         }
 
         return ['kind' => 'unknown'];
+    }
+
+    /**
+     * @param Node\Name|Node\Expr $class
+     * @return class-string<Model>|null
+     */
+    private function modelClass(Node\Name|Node\Expr $class): ?string
+    {
+        if (!$class instanceof Node\Name) {
+            return null;
+        }
+
+        $name = ltrim($class->toString(), '\\');
+
+        return class_exists($name) && is_subclass_of($name, Model::class) ? $name : null;
+    }
+
+    /**
+     * @param class-string<Model> $class
+     * @return array<string, mixed>
+     */
+    private function describeModelCall(string $class, string $terminal): array
+    {
+        $collection = in_array($terminal, [
+            'all', 'get', 'paginate', 'simplePaginate', 'cursorPaginate', 'cursor', 'lazy', 'lazyById',
+        ], true);
+
+        return ['kind' => 'model', 'class' => $class, 'collection' => $collection];
     }
 
     /**

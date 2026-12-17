@@ -6,11 +6,13 @@ namespace Turker\LaravelApiSpecs\Discovery;
 
 use Closure;
 use Illuminate\Contracts\Routing\Registrar;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Http\Resources\Json\ResourceCollection;
 use Illuminate\Routing\ResponseFactory;
+use ReflectionAttribute;
 use ReflectionClass;
 use ReflectionFunction;
 use ReflectionMethod;
@@ -20,6 +22,7 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Throwable;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
 use Turker\LaravelApiSpecs\AST\ResponseMacroParser;
+use Turker\LaravelApiSpecs\Attributes\ApiResponse as ApiResponseAttribute;
 use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
 use Turker\LaravelApiSpecs\Attributes\Operation;
 use Turker\LaravelApiSpecs\Attributes\QueryParameter;
@@ -38,6 +41,8 @@ class DiscoveryEngine
     private ResourceParser $resourceParser;
     private ResponseMacroParser $macroParser;
     private ClassFileScanner $scanner;
+    private SchemaRegistry $schemaRegistry;
+    private ResponseTemplateRegistry $responseTemplates;
     private bool $autoDiscoveryEnabled;
 
     /** @var array<string, mixed>|null */
@@ -88,6 +93,18 @@ class DiscoveryEngine
         $this->eventDiscovery = $eventDiscovery ?? new EventDiscovery($this->report, $this->scanner);
         $this->resourceParser = $resourceParser ?? new ResourceParser();
         $this->macroParser = $macroParser ?? new ResponseMacroParser();
+        $this->schemaRegistry = new SchemaRegistry(
+            $this->report,
+            $this->scanner,
+            $this->modelDiscovery,
+            $this->resourceParser,
+            $this->formRequestDiscovery,
+        );
+        $this->responseTemplates = new ResponseTemplateRegistry(
+            $this->report,
+            $this->scanner,
+            $this->schemaRegistry,
+        );
         $this->sharedResponses = array_values(array_filter(
             $sharedResponses ?? $this->resolveSharedResponses(),
             static fn (array $entry): bool => is_int($entry['status'] ?? null),
@@ -110,6 +127,8 @@ class DiscoveryEngine
     public function discoverOpenApi(): array
     {
         $routes = $this->routeDiscovery->discover();
+        // ApiResponse attributes resolve during path building, so definitions must be collected first.
+        $this->collectSchemaDefinitions($routes);
         $paths = $this->buildPaths($routes);
         $components = $this->buildComponents($routes);
 
@@ -430,7 +449,11 @@ class DiscoveryEngine
         }
 
         $operation['responses'] = $this->buildResponses($routeInfo, $method);
-        if ($this->sharedResponses !== [] && $this->getResponseAttributes($routeInfo) === []) {
+        if (
+            $this->sharedResponses !== []
+            && $this->getResponseAttributes($routeInfo) === []
+            && $this->getApiResponseReflections($routeInfo) === []
+        ) {
             $operation['responses'] = $this->addSharedResponses(
                 $operation['responses'],
                 $routeInfo,
@@ -549,8 +572,10 @@ class DiscoveryEngine
     private function buildResponses(array $routeInfo, string $method): array
     {
         $explicitResponses = $this->getExplicitResponses($routeInfo);
-        if ($explicitResponses !== []) {
-            return $explicitResponses;
+        $apiResponses = $this->getApiResponses($routeInfo);
+        if ($explicitResponses !== [] || $apiResponses !== []) {
+            // Response attributes win over ApiResponse attributes when both declare the same status.
+            return array_replace($apiResponses, $explicitResponses);
         }
 
         $macroResponses = $this->buildMacroResponses($routeInfo);
@@ -635,6 +660,7 @@ class DiscoveryEngine
      */
     private function buildMacroResponses(array $routeInfo): array
     {
+        $macros = $this->activeMacros();
         $schemas = [];
         foreach ($this->macroCallsFor($routeInfo) as $call) {
             $status = $call['status'];
@@ -642,7 +668,11 @@ class DiscoveryEngine
                 continue;
             }
 
-            $schema = $this->buildMacroSchema($this->responseMacros[$call['macro']], $call['data']);
+            $macro = $macros[$call['macro']] ?? null;
+            if ($macro === null) {
+                continue;
+            }
+            $schema = $this->buildMacroSchema($macro, $call['data']);
             $key = (string) $status;
             $known = array_map(
                 static fn (mixed $item): string => json_encode($item, JSON_THROW_ON_ERROR),
@@ -674,7 +704,8 @@ class DiscoveryEngine
      */
     private function macroCallsFor(array $routeInfo): array
     {
-        if ($this->responseMacros === [] || !$this->autoDiscoveryEnabled) {
+        $macros = $this->activeMacros();
+        if ($macros === [] || !$this->autoDiscoveryEnabled) {
             return [];
         }
 
@@ -685,7 +716,32 @@ class DiscoveryEngine
 
         $key = $reflection->getDeclaringClass()->getName() . '::' . $reflection->getName();
 
-        return $this->macroCalls[$key] ??= $this->macroParser->parse($reflection, $this->responseMacros);
+        return $this->macroCalls[$key] ??= $this->macroParser->parse($reflection, $macros);
+    }
+
+    /**
+     * Configured response_macros win; ApiResponse templates fill in missing macro names.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private function activeMacros(): array
+    {
+        if (!$this->autoDiscoveryEnabled) {
+            return $this->responseMacros;
+        }
+
+        $macros = $this->responseMacros;
+        $templateMacros = $this->responseTemplates->macroConfigs();
+        foreach ($templateMacros as $name => $config) {
+            if (!isset($macros[$name])) {
+                $normalized = $this->normalizeResponseMacros([$name => $config]);
+                if (isset($normalized[$name])) {
+                    $macros[$name] = $normalized[$name];
+                }
+            }
+        }
+
+        return $macros;
     }
 
     /**
@@ -731,6 +787,15 @@ class DiscoveryEngine
                 $schema = $this->parseResourceReturnType($class) ?? new stdClass();
 
                 return $data['kind'] === 'collection' ? ['type' => 'array', 'items' => $schema] : $schema;
+            case 'model':
+                if ($class === null || !is_subclass_of($class, Model::class)) {
+                    return new stdClass();
+                }
+                $modelSchema = $this->schemaRegistry->reference($class) ?? new stdClass();
+
+                return ($data['collection'] ?? false) === true
+                    ? ['type' => 'array', 'items' => $modelSchema]
+                    : $modelSchema;
             case 'list':
                 $item = $data['item'] ?? null;
 
@@ -1099,8 +1164,10 @@ class DiscoveryEngine
                     ];
                 }
             } elseif ($instance->schema !== null && $instance->schema !== '') {
+                $schema = $this->schemaRegistry->reference($instance->schema)
+                    ?? ['$ref' => '#/components/schemas/' . $instance->schema];
                 $response['content'] = [
-                    'application/json' => ['schema' => ['$ref' => '#/components/schemas/' . $instance->schema]],
+                    'application/json' => ['schema' => $schema],
                 ];
             }
 
@@ -1108,6 +1175,62 @@ class DiscoveryEngine
         }
 
         return $responses;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return array<int|string, array<string, mixed>>
+     */
+    private function getApiResponses(array $routeInfo): array
+    {
+        $responses = [];
+        foreach ($this->getApiResponseReflections($routeInfo) as $reflectionAttribute) {
+            try {
+                $instance = $reflectionAttribute->newInstance();
+            } catch (Throwable $e) {
+                $this->report->addWarning('response', "Could not instantiate ApiResponse: {$e->getMessage()}");
+                continue;
+            }
+
+            if (trim($instance->ref ?? '') === '') {
+                $this->report->addWarning(
+                    'response',
+                    'Method-level ApiResponse requires a ref to a template',
+                );
+                continue;
+            }
+
+            $resolved = $this->responseTemplates->resolve(
+                $instance,
+                $reflectionAttribute->getArguments(),
+            );
+
+            $description = $resolved['description'];
+            if ($description === null || $description === '') {
+                $description = 'Success';
+            }
+
+            $responses['200'] = [
+                'description' => $description,
+                'content' => ['application/json' => ['schema' => $resolved['schema']]],
+            ];
+        }
+
+        return $responses;
+    }
+
+    /**
+     * @param array<string, mixed> $routeInfo
+     * @return list<ReflectionAttribute<ApiResponseAttribute>>
+     */
+    private function getApiResponseReflections(array $routeInfo): array
+    {
+        $reflection = $this->reflectControllerMethod($routeInfo);
+        if ($reflection === null) {
+            return [];
+        }
+
+        return $reflection->getAttributes(ApiResponseAttribute::class);
     }
 
     /**
@@ -1151,6 +1274,30 @@ class DiscoveryEngine
 
     /**
      * @param list<array<string, mixed>> $routes
+     */
+    private function collectSchemaDefinitions(array $routes): void
+    {
+        if ($this->autoDiscoveryEnabled) {
+            $directories = $this->resolveSchemaDirectories();
+            $this->schemaRegistry->collectDirectories($directories);
+            $this->responseTemplates->collectDirectories($directories);
+        }
+
+        foreach ($routes as $routeInfo) {
+            $reflection = $this->reflectControllerMethod($routeInfo);
+            if ($reflection === null) {
+                continue;
+            }
+
+            $controllerClass = $reflection->getDeclaringClass()->getName();
+            $this->schemaRegistry->collectClass($controllerClass);
+            $this->schemaRegistry->collectMethod($reflection);
+            $this->responseTemplates->collectClass($controllerClass);
+        }
+    }
+
+    /**
+     * @param list<array<string, mixed>> $routes
      * @return array<string, array<string, mixed>>
      */
     private function buildComponents(array $routes): array
@@ -1172,9 +1319,17 @@ class DiscoveryEngine
             foreach ($this->scanResources() as $resourceClass) {
                 $this->addResourceSchema($schemas, $schemaSources, $resourceClass);
             }
+
+            $this->schemaRegistry->collectDirectories($this->resolveSchemaDirectories());
         }
 
         foreach ($routes as $routeInfo) {
+            $reflection = $this->reflectControllerMethod($routeInfo);
+            if ($reflection !== null) {
+                $this->schemaRegistry->collectClass($reflection->getDeclaringClass()->getName());
+                $this->schemaRegistry->collectMethod($reflection);
+            }
+
             $returnType = $routeInfo['return_type'] ?? null;
             if (is_string($returnType) && class_exists($returnType)) {
                 $this->addResourceSchema($schemas, $schemaSources, $returnType);
@@ -1196,6 +1351,10 @@ class DiscoveryEngine
                 }
             }
         }
+
+        $this->schemaRegistry->loadBase($schemas, $schemaSources);
+        $this->schemaRegistry->resolveAll();
+        $schemas = $this->schemaRegistry->schemas();
 
         if ($schemas !== []) {
             $components['schemas'] = $schemas;
@@ -1254,6 +1413,23 @@ class DiscoveryEngine
         }
 
         return array_values(array_unique($resources));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function resolveSchemaDirectories(): array
+    {
+        $scanConfig = $this->getScanConfig();
+        if (!array_key_exists('schemas', $scanConfig)) {
+            return [$this->defaultAppPath('')];
+        }
+
+        if ($scanConfig['schemas'] === null) {
+            return [$this->defaultAppPath('')];
+        }
+
+        return $this->normalizeDirectories($scanConfig['schemas']);
     }
 
     /**

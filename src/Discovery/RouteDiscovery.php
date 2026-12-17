@@ -14,6 +14,7 @@ use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionUnionType;
 use Throwable;
+use Turker\LaravelApiSpecs\Attributes\ApiResponse;
 use Turker\LaravelApiSpecs\Attributes\ExcludeRoute;
 use Turker\LaravelApiSpecs\Attributes\HeaderParameter;
 use Turker\LaravelApiSpecs\Attributes\Operation as OperationAttribute;
@@ -437,7 +438,8 @@ class RouteDiscovery
             return true;
         }
 
-        return $reflection->getAttributes(OperationAttribute::class) !== []
+        return $reflection->getAttributes(ApiResponse::class) !== []
+            || $reflection->getAttributes(OperationAttribute::class) !== []
             || $reflection->getAttributes(HeaderParameter::class) !== []
             || $reflection->getAttributes(PathParameter::class) !== []
             || $reflection->getAttributes(QueryParameter::class) !== []

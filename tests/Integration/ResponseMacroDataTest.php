@@ -100,7 +100,8 @@ final class ResponseMacroDataTest extends TestCase
         $this->assertSame('object', $meta['type']);
         $this->assertSame('array', $meta['properties']['items']['type']);
         $this->assertSame('#/components/schemas/WalletResource', $meta['properties']['items']['items']['$ref']);
-        $this->assertSame('array', $meta['properties']['meta']['type']);
+        $this->assertSame('object', $meta['properties']['meta']['type']);
+        $this->assertSame(['type' => 'integer'], $meta['properties']['meta']['properties']['total']);
         $this->assertArrayHasKey('WalletResource', $document['components']['schemas']);
 
         $orphan = $this->body($document, 'orphanCollection')['properties']['data'];

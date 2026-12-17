@@ -7,12 +7,17 @@ namespace Turker\LaravelApiSpecs\Tests\Unit\AST;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Test;
 use stdClass;
+use Turker\LaravelApiSpecs\AST\ModelAttributeTypes;
 use Turker\LaravelApiSpecs\AST\PhpDocShapeParser;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\AttributeTypesModel;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\DateFieldsResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\ImportResolutionResource;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\Priority;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\SelfRefResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\ShapedResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\ShapeOnlyResource;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\Visibility;
 use Turker\LaravelApiSpecs\Tests\Fixtures\Engine\ItemResource;
 use Turker\LaravelApiSpecs\Tests\TestCase;
 
@@ -22,7 +27,12 @@ final class PhpDocShapeParserTest extends TestCase
 {
     private function shape(string $type): mixed
     {
-        $resolve = static fn (string $name): string => $name === 'Item' ? ItemResource::class : $name;
+        $resolve = static fn (string $name): string => match ($name) {
+            'Item' => ItemResource::class,
+            'Priority' => Priority::class,
+            'Visibility' => Visibility::class,
+            default => $name,
+        };
         $result = (new PhpDocShapeParser())->parse("/** @return array{value: $type} */", $resolve);
 
         return $result['properties']['value'] ?? null;
@@ -31,8 +41,8 @@ final class PhpDocShapeParserTest extends TestCase
     #[Test]
     public function scalarsUnionsAndCollectionsAreMapped(): void
     {
-        $this->assertSame(['type' => 'string'], $this->shape('non-empty-string'));
-        $this->assertSame(['type' => 'integer'], $this->shape('positive-int'));
+        $this->assertSame(['type' => 'string', 'minLength' => 1], $this->shape('non-empty-string'));
+        $this->assertSame(['type' => 'integer', 'minimum' => 1], $this->shape('positive-int'));
         $this->assertSame(['type' => 'number'], $this->shape('float'));
         $this->assertSame(['type' => 'boolean'], $this->shape('true'));
         $this->assertSame(['type' => ['integer', 'null']], $this->shape('?int'));
@@ -111,6 +121,100 @@ final class PhpDocShapeParserTest extends TestCase
         $this->assertSame($resource, $properties['grouped']);
         $this->assertSame(['$ref' => '#/components/schemas/ShapeOnlyResource'], $properties['sibling']);
         $this->assertInstanceOf(stdClass::class, $properties['grouped_collection']);
+    }
+
+    #[Test]
+    public function integerRangesLiteralTypesAndEnumCasesAreMapped(): void
+    {
+        $this->assertSame(['type' => 'integer', 'minimum' => 0], $this->shape('int<0, max>'));
+        $this->assertSame(['type' => 'integer', 'maximum' => 100], $this->shape('int<min, 100>'));
+        $this->assertSame(['type' => 'integer', 'minimum' => 1, 'maximum' => 5], $this->shape('int<1, 5>'));
+        $this->assertSame(['type' => 'integer', 'maximum' => -1], $this->shape('negative-int'));
+        $this->assertSame(['type' => 'integer', 'minimum' => 0], $this->shape('non-negative-int'));
+        $this->assertSame(['type' => 'integer', 'maximum' => 0], $this->shape('non-positive-int'));
+        $this->assertSame(['type' => 'string', 'minLength' => 1], $this->shape('non-empty-string'));
+        $this->assertSame(['type' => 'string'], $this->shape('numeric-string'));
+        $this->assertSame(['type' => 'string'], $this->shape('literal-string'));
+        $this->assertSame(['type' => 'string'], $this->shape('class-string'));
+        $this->assertSame(['type' => 'string'], $this->shape('non-falsy-string'));
+        $this->assertSame(['type' => ['boolean', 'integer', 'number', 'string']], $this->shape('scalar'));
+        $this->assertSame(['type' => ['integer', 'string']], $this->shape('array-key'));
+        $this->assertSame(['type' => 'string', 'enum' => ['a', 'b']], $this->shape("'a'|'b'"));
+        $this->assertSame(['type' => 'integer', 'enum' => [1, 2]], $this->shape('1|2'));
+        $this->assertSame(['type' => 'number', 'enum' => [1, 2.5]], $this->shape('1|2.5'));
+        $this->assertSame(['type' => 'number'], $this->shape('int|float'));
+        $this->assertSame(['type' => 'boolean'], $this->shape('true|false'));
+        $this->assertSame(['type' => 'boolean'], $this->shape('true'));
+        $this->assertSame(['type' => 'boolean'], $this->shape('false'));
+        $this->assertSame(['type' => 'integer', 'enum' => [2]], $this->shape('2'));
+        $this->assertSame(['type' => 'number', 'enum' => [1.5]], $this->shape('1.5'));
+        $this->assertSame(['type' => ['string', 'null'], 'enum' => ['a']], $this->shape("'a'|null"));
+        $this->assertSame(['type' => 'integer', 'enum' => [1, 2]], $this->shape('Priority'));
+        $this->assertSame(['type' => 'string', 'enum' => ['Visible', 'Hidden']], $this->shape('Visibility'));
+        $this->assertSame(['type' => 'string', 'format' => 'date-time'], $this->shape('DateTimeImmutable'));
+    }
+
+    #[Test]
+    public function classConstantsAndEnumCasesResolveToTheirValues(): void
+    {
+        $parser = new PhpDocShapeParser();
+        $resolve = static fn (string $name): string => match ($name) {
+            'Model' => AttributeTypesModel::class,
+            'Priority' => Priority::class,
+            'Visibility' => Visibility::class,
+            default => $name,
+        };
+        $value = static function (string $type) use ($parser, $resolve): mixed {
+            return $parser->parse("/** @return array{value: $type} */", $resolve)['properties']['value'] ?? null;
+        };
+
+        $this->assertSame(['type' => 'string', 'enum' => ['active']], $value('Model::STATUS_CONST'));
+        $this->assertSame(['type' => 'integer', 'enum' => [2]], $value('Priority::High'));
+        $this->assertSame(['type' => 'string', 'enum' => ['Visible']], $value('Visibility::Visible'));
+        $this->assertInstanceOf(stdClass::class, $value('Model::MISSING'));
+        $this->assertInstanceOf(stdClass::class, $value('Priority::Missing'));
+        $this->assertInstanceOf(stdClass::class, $value('Missing::CONSTANT'));
+    }
+
+    #[Test]
+    public function arraysIterablesAndNonEmptyConstraintsAreMapped(): void
+    {
+        $this->assertSame(
+            ['type' => 'array', 'items' => ['type' => 'integer'], 'minItems' => 1],
+            $this->shape('non-empty-list<int>'),
+        );
+        $this->assertSame(['type' => 'array', 'items' => ['type' => 'integer']], $this->shape('iterable<int>'));
+        $this->assertSame(['type' => 'array', 'items' => ['type' => 'string']], $this->shape('Traversable<string>'));
+        $this->assertSame(
+            ['type' => 'array', 'items' => ['type' => 'string']],
+            $this->shape('\\Illuminate\\Support\\Collection<int, string>'),
+        );
+        $this->assertSame(
+            ['type' => 'object', 'additionalProperties' => ['type' => 'integer'], 'minProperties' => 1],
+            $this->shape('non-empty-array<string, int>'),
+        );
+        $this->assertSame(
+            ['type' => 'array', 'items' => ['type' => 'integer'], 'minItems' => 1],
+            $this->shape('non-empty-array<int>'),
+        );
+        $this->assertSame(
+            ['type' => 'array', 'items' => ['anyOf' => [['type' => 'string'], ['type' => 'integer']]], 'minItems' => 1],
+            $this->shape('non-empty-list{string, int}'),
+        );
+        $this->assertSame(
+            [
+                'type' => 'object',
+                'properties' => ['a' => ['type' => 'integer']],
+                'required' => ['a'],
+                'minProperties' => 1,
+            ],
+            $this->shape('non-empty-array{a: int}'),
+        );
+        $indexed = $this->shape('array{0: string, 1?: int}');
+        $this->assertSame('object', $indexed['type']);
+        $this->assertSame(['0'], $indexed['required']);
+        $this->assertSame(['type' => 'string'], $indexed['properties']->{'0'});
+        $this->assertSame(['type' => 'integer'], $indexed['properties']->{'1'});
     }
 
     #[Test]

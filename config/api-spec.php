@@ -13,6 +13,12 @@ return [
     // 'data_argument' (default 0, null for none), 'data_property' (envelope property filled with the data).
     'response_macros' => [],
 
+    // Responses added to every operation without #[Response]; a status already inferred for the operation wins.
+    // Entry: 'status' (int), 'description', 'schema' (may be a $ref) and 'when' (all given conditions must match):
+    // 'middleware' (fnmatch patterns over aliases or class names), 'request_body' (bool), 'methods' (list).
+    // No 'when' means every operation.
+    'shared_responses' => [],
+
     'openapi' => [
         'version' => '3.1.0',
         'info' => [

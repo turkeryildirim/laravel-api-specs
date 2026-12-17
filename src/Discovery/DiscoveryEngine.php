@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace Turker\LaravelApiSpecs\Discovery;
 
+use Closure;
 use Illuminate\Contracts\Routing\Registrar;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Http\Resources\Json\ResourceCollection;
+use Illuminate\Routing\ResponseFactory;
 use ReflectionClass;
+use ReflectionFunction;
 use ReflectionMethod;
+use ReflectionParameter;
 use stdClass;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Throwable;
@@ -40,12 +46,16 @@ class DiscoveryEngine
     /** @var array<string, array<string, mixed>> */
     private array $responseMacros;
 
+    /** @var list<array<string, mixed>> */
+    private array $sharedResponses;
+
     /** @var array<string, list<array{macro: string, status: int|null, data: array<string, mixed>}>> */
     private array $macroCalls = [];
 
     /**
      * @param array<string, mixed>|null $scanConfig
      * @param array<string, mixed>|null $responseMacros
+     * @param list<array<string, mixed>>|null $sharedResponses
      */
     public function __construct(
         Registrar $router,
@@ -60,6 +70,7 @@ class DiscoveryEngine
         ?ResourceParser $resourceParser = null,
         ?ClassFileScanner $scanner = null,
         ?array $responseMacros = null,
+        ?array $sharedResponses = null,
         ?ResponseMacroParser $macroParser = null,
     ) {
         $this->autoDiscoveryEnabled = $autoDiscoveryEnabled ?? $this->resolveAutoDiscoveryEnabled();
@@ -77,6 +88,10 @@ class DiscoveryEngine
         $this->eventDiscovery = $eventDiscovery ?? new EventDiscovery($this->report, $this->scanner);
         $this->resourceParser = $resourceParser ?? new ResourceParser();
         $this->macroParser = $macroParser ?? new ResponseMacroParser();
+        $this->sharedResponses = array_values(array_filter(
+            $sharedResponses ?? $this->resolveSharedResponses(),
+            static fn (array $entry): bool => is_int($entry['status'] ?? null),
+        ));
         $this->responseMacros = $this->normalizeResponseMacros($responseMacros ?? $this->resolveResponseMacros());
     }
 
@@ -415,6 +430,14 @@ class DiscoveryEngine
         }
 
         $operation['responses'] = $this->buildResponses($routeInfo, $method);
+        if ($this->sharedResponses !== [] && $this->getResponseAttributes($routeInfo) === []) {
+            $operation['responses'] = $this->addSharedResponses(
+                $operation['responses'],
+                $routeInfo,
+                $method,
+                isset($operation['requestBody']),
+            );
+        }
 
         $middleware = is_array($routeInfo['middleware'] ?? null) ? $routeInfo['middleware'] : [];
         $reflection = $this->reflectControllerMethod($routeInfo);
@@ -702,10 +725,12 @@ class DiscoveryEngine
                 if ($class === null || !is_subclass_of($class, JsonResource::class)) {
                     return new stdClass();
                 }
+                if (is_subclass_of($class, ResourceCollection::class)) {
+                    return $this->buildCollectionSchema($class);
+                }
                 $schema = $this->parseResourceReturnType($class) ?? new stdClass();
-                $isCollection = $data['kind'] === 'collection' || is_subclass_of($class, ResourceCollection::class);
 
-                return $isCollection ? ['type' => 'array', 'items' => $schema] : $schema;
+                return $data['kind'] === 'collection' ? ['type' => 'array', 'items' => $schema] : $schema;
             case 'list':
                 $item = $data['item'] ?? null;
 
@@ -725,6 +750,26 @@ class DiscoveryEngine
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    private function buildCollectionSchema(string $class): array
+    {
+        $reflection = $this->reflectClassIfExists($class);
+        $declaring = $reflection?->getMethod('toArray')->getDeclaringClass()->getName();
+        if ($declaring !== null && !in_array($declaring, [ResourceCollection::class, JsonResource::class], true)) {
+            $parsed = $this->resourceParser->parse($class);
+            if ($parsed !== null) {
+                return $parsed;
+            }
+        }
+
+        $collected = $this->resourceParser->collectedClass($class);
+        $items = $collected === null ? null : $this->parseResourceReturnType($collected);
+
+        return ['type' => 'array', 'items' => $items ?? new stdClass()];
+    }
+
+    /**
      * @param array<string, mixed> $data
      * @return list<class-string>
      */
@@ -732,6 +777,10 @@ class DiscoveryEngine
     {
         $class = $data['class'] ?? null;
         $classes = is_string($class) && class_exists($class) ? [$class] : [];
+        $collected = is_string($class) ? $this->resourceParser->collectedClass($class) : null;
+        if ($collected !== null) {
+            $classes[] = $collected;
+        }
         foreach ([$data['item'] ?? null, ...array_values($data['properties'] ?? [])] as $child) {
             if (is_array($child)) {
                 $classes = [...$classes, ...$this->macroResourceClasses($child)];
@@ -755,10 +804,131 @@ class DiscoveryEngine
 
             $config['data_argument'] = array_key_exists('data_argument', $config) ? $config['data_argument'] : 0;
             $config['data_property'] = array_key_exists('data_property', $config) ? $config['data_property'] : 'data';
+            $parameters = $this->macroParameterNames($name);
+            if (is_int($config['data_argument'])) {
+                $config['data_parameter'] ??= $parameters[$config['data_argument']] ?? null;
+            }
+            if (is_int($config['status_argument'] ?? null)) {
+                $config['status_parameter'] ??= $parameters[$config['status_argument']] ?? null;
+            }
             $normalized[$name] = $config;
         }
 
         return $normalized;
+    }
+
+    /**
+     * Shared responses never replace a status already inferred for the operation.
+     *
+     * @param array<int|string, array<string, mixed>> $responses
+     * @param array<string, mixed> $routeInfo
+     * @return array<int|string, array<string, mixed>>
+     */
+    private function addSharedResponses(array $responses, array $routeInfo, string $method, bool $hasBody): array
+    {
+        $middleware = is_array($routeInfo['middleware'] ?? null) ? $routeInfo['middleware'] : [];
+        foreach ($this->sharedResponses as $entry) {
+            $status = $entry['status'];
+            if (isset($responses[$status]) || isset($responses[(string) $status])) {
+                continue;
+            }
+
+            $when = is_array($entry['when'] ?? null) ? $entry['when'] : [];
+            if (!$this->sharedResponseApplies($when, $middleware, $method, $hasBody)) {
+                continue;
+            }
+
+            $description = $entry['description'] ?? null;
+            $response = [
+                'description' => is_string($description) && $description !== ''
+                    ? $description
+                    : (SymfonyResponse::$statusTexts[$status] ?? 'Error'),
+            ];
+            if (is_array($entry['schema'] ?? null)) {
+                $response['content'] = ['application/json' => ['schema' => $entry['schema']]];
+            }
+            $responses[(string) $status] = $response;
+        }
+
+        ksort($responses, SORT_NUMERIC);
+
+        return $responses;
+    }
+
+    /**
+     * @param array<string, mixed> $when
+     * @param array<array-key, mixed> $middleware
+     */
+    private function sharedResponseApplies(array $when, array $middleware, string $method, bool $hasBody): bool
+    {
+        if (isset($when['methods'])) {
+            $methods = array_map('strtoupper', array_map('strval', (array) $when['methods']));
+            if (!in_array(strtoupper($method), $methods, true)) {
+                return false;
+            }
+        }
+
+        if (isset($when['request_body']) && (bool) $when['request_body'] !== $hasBody) {
+            return false;
+        }
+
+        if (isset($when['middleware'])) {
+            foreach ((array) $when['middleware'] as $pattern) {
+                foreach ($middleware as $name) {
+                    // fnmatch treats backslashes as escapes, so class names are escaped to match literally.
+                    if (is_string($pattern) && is_string($name) && fnmatch(addcslashes($pattern, '\\'), $name)) {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function resolveSharedResponses(): array
+    {
+        try {
+            if (app()->bound('config')) {
+                $entries = config('api-spec.shared_responses', []);
+
+                return is_array($entries) ? array_values($entries) : [];
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return [];
+    }
+
+    /**
+     * Parameter names of the registered macro closure, used to map named arguments.
+     *
+     * @return list<string>
+     */
+    private function macroParameterNames(string $name): array
+    {
+        foreach ([ResponseFactory::class, HttpResponse::class, JsonResponse::class] as $class) {
+            if (!$class::hasMacro($name)) {
+                continue;
+            }
+
+            $macros = (new ReflectionClass($class))->getStaticPropertyValue('macros');
+            $macro = is_array($macros) ? ($macros[$name] ?? null) : null;
+            if ($macro instanceof Closure) {
+                return array_map(
+                    static fn (ReflectionParameter $parameter): string => $parameter->getName(),
+                    (new ReflectionFunction($macro))->getParameters(),
+                );
+            }
+        }
+
+        return [];
     }
 
     /**

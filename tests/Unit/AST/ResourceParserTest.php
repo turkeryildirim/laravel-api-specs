@@ -13,6 +13,7 @@ use RecursiveIteratorIterator;
 use ReflectionClass;
 use SplFileInfo;
 use stdClass;
+use Turker\LaravelApiSpecs\AST\ModelAttributeTypes;
 use Turker\LaravelApiSpecs\AST\ResourceParser;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\AbstractToArrayResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\AliasedImportResource;
@@ -21,11 +22,14 @@ use Turker\LaravelApiSpecs\Tests\Fixtures\AST\ArrayMergeVariadicResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\DynamicFuncReturnResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\EmptyBodyToArrayResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\FullFeatureResource;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\InferredResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\NonArrayReturnResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\NoToArrayResource;
 use Turker\LaravelApiSpecs\Tests\Fixtures\AST\OtherFuncReturnResource;
+use Turker\LaravelApiSpecs\Tests\Fixtures\AST\SelfRefResource;
 
 #[CoversClass(ResourceParser::class)]
+#[CoversClass(ModelAttributeTypes::class)]
 final class ResourceParserTest extends TestCase
 {
     private string $tempDir;
@@ -58,9 +62,13 @@ final class ResourceParserTest extends TestCase
         $properties = $schema['properties'];
         $this->assertIsArray($properties);
 
-        $this->assertSame(['type', 'items'], array_keys($properties['meta']));
-        $this->assertSame('array', $properties['meta']['type']);
-        $this->assertInstanceOf(stdClass::class, $properties['meta']['items']);
+        $this->assertSame(['type', 'properties'], array_keys($properties['meta']));
+        $this->assertSame('object', $properties['meta']['type']);
+        $this->assertSame(['type' => 'integer'], $properties['meta']['properties']['version']);
+        $this->assertSame(
+            ['type' => 'object', 'properties' => ['a' => ['type' => 'string']]],
+            $properties['meta']['properties']['nested'],
+        );
 
         unset($properties['meta']);
 
@@ -74,10 +82,10 @@ final class ResourceParserTest extends TestCase
             'const_val' => ['type' => 'string'],
             'cast_id' => ['type' => 'integer'],
             'cast_label' => ['type' => 'string'],
-            'cast_flag' => ['type' => 'string'],
-            'cast_rate' => ['type' => 'string'],
-            'cast_items' => ['type' => 'string'],
-            'when_loaded_one' => ['type' => 'string'],
+            'cast_flag' => ['type' => 'boolean'],
+            'cast_rate' => ['type' => 'number'],
+            'cast_items' => ['type' => 'array'],
+            'when_loaded_one' => new stdClass(),
             'when_loaded_two' => ['$ref' => '#/components/schemas/ItemResource'],
             'when_loaded_three_null' => ['type' => ['string', 'null']],
             'when_loaded_three_non_null' => ['type' => 'string'],
@@ -86,8 +94,8 @@ final class ResourceParserTest extends TestCase
             'when_counted' => ['type' => 'integer'],
             'method_count' => ['type' => 'integer'],
             'custom_date' => ['type' => 'string', 'format' => 'date-time'],
-            'dyn_is_ok' => ['type' => 'string'],
-            'other_obj' => ['type' => 'string'],
+            'dyn_is_ok' => new stdClass(),
+            'other_obj' => new stdClass(),
             'items_collection' => [
                 'type' => 'array',
                 'items' => ['$ref' => '#/components/schemas/ItemResource'],
@@ -99,8 +107,8 @@ final class ResourceParserTest extends TestCase
                 'type' => 'array',
                 'items' => ['$ref' => '#/components/schemas/FqnItemResource'],
             ],
-            'dyn_static' => ['type' => 'string'],
-            'dyn_static_method' => ['type' => 'string'],
+            'dyn_static' => new stdClass(),
+            'dyn_static_method' => new stdClass(),
             'chained_resolve' => ['$ref' => '#/components/schemas/ItemResource'],
             'chained_collection' => [
                 'type' => 'array',
@@ -116,9 +124,9 @@ final class ResourceParserTest extends TestCase
             'ternary_else_null' => ['type' => ['string', 'null']],
             'ternary_if_null' => ['type' => ['integer', 'null']],
             'ternary_both_non_null' => ['type' => 'integer'],
-            'elvis_null' => ['type' => ['string', 'null']],
+            'elvis_null' => new stdClass(),
             'elvis_non_null' => ['type' => 'string'],
-            'coalesce_null' => ['type' => ['string', 'null']],
+            'coalesce_null' => new stdClass(),
             'coalesce_non_null' => ['type' => 'integer'],
             'nullable_ref_ternary' => [
                 'anyOf' => [
@@ -132,7 +140,7 @@ final class ResourceParserTest extends TestCase
                     ['type' => 'null'],
                 ],
             ],
-            'already_nullable_nested' => ['type' => ['string', 'null']],
+            'already_nullable_nested' => new stdClass(),
             'id' => ['type' => 'integer'],
             'user_id' => ['type' => 'integer'],
             'is_active' => ['type' => 'boolean'],
@@ -144,10 +152,10 @@ final class ResourceParserTest extends TestCase
             'unit_price' => ['type' => 'number', 'format' => 'double'],
             'created_at' => ['type' => 'string', 'format' => 'date-time'],
             'birth_date' => ['type' => 'string', 'format' => 'date-time'],
-            'display_name' => ['type' => 'string'],
+            'display_name' => new stdClass(),
         ];
 
-        $this->assertSame($expected, $properties);
+        $this->assertEquals($expected, $properties);
     }
 
     #[Test]
@@ -335,6 +343,119 @@ PHP;
         $schema = $parser->parse($className);
 
         $this->assertNull($schema);
+    }
+
+    #[Test]
+    public function parseInfersMixinCastsDatesOperatorsAndLiterals(): void
+    {
+        $schema = (new ResourceParser())->parse(InferredResource::class);
+
+        $this->assertIsArray($schema);
+        $enum = ['type' => 'string', 'enum' => ['pending', 'confirmed', 'shipped']];
+        $dateTime = ['type' => 'string', 'format' => 'date-time'];
+        $expected = [
+            'status' => $enum,
+            'state' => $enum,
+            'meta' => ['type' => 'array', 'items' => new stdClass()],
+            'wrapped_total' => ['type' => 'number'],
+            'computed' => ['type' => 'string'],
+            'visit_count' => ['type' => ['integer', 'null']],
+            'cast_int' => ['type' => 'integer'],
+            'cast_string' => ['type' => 'string'],
+            'cast_array' => ['type' => 'array'],
+            'cast_bool' => ['type' => 'boolean'],
+            'cast_float' => ['type' => 'number'],
+            'cast_object' => ['type' => 'object'],
+            'created_now' => $dateTime,
+            'today_value' => $dateTime,
+            'parsed_date' => $dateTime,
+            'new_date' => $dateTime,
+            'new_carbon' => $dateTime,
+            'formatted' => ['type' => 'string'],
+            'iso' => $dateTime,
+            'date_only' => ['type' => 'string', 'format' => 'date'],
+            'count_value' => ['type' => 'integer'],
+            'total_sum' => ['type' => 'number'],
+            'is_empty' => ['type' => 'boolean'],
+            'keys' => ['type' => 'array'],
+            'json' => ['type' => 'string'],
+            'concat' => ['type' => 'string'],
+            'sum_arith' => ['type' => 'number'],
+            'remainder' => ['type' => 'integer'],
+            'compared' => ['type' => 'boolean'],
+            'logical' => ['type' => 'boolean'],
+            'negated' => ['type' => 'boolean'],
+            'negative' => ['type' => 'integer'],
+            'negative_literal' => ['type' => 'integer'],
+            'interpolated' => ['type' => 'string'],
+            'status_const' => ['type' => 'string', 'enum' => ['active']],
+            'priority_case' => ['type' => 'integer', 'enum' => [2]],
+            'tags' => ['type' => 'array', 'items' => ['type' => 'string']],
+            'mixed_list' => ['type' => 'array', 'items' => new stdClass()],
+            'settings' => [
+                'type' => 'object',
+                'properties' => ['theme' => ['type' => 'string'], 'size' => ['type' => 'integer']],
+            ],
+            'empty_list' => ['type' => 'array', 'items' => new stdClass()],
+            'nested' => [
+                'type' => 'object',
+                'properties' => [
+                    'x' => [
+                        'type' => 'object',
+                        'properties' => ['y' => ['type' => 'integer']],
+                    ],
+                ],
+            ],
+            'tomorrow_value' => $dateTime,
+            'yesterday_value' => $dateTime,
+            'timestamp' => ['type' => 'integer'],
+            'human' => ['type' => 'string'],
+            'average_value' => ['type' => 'number'],
+            'values_list' => ['type' => 'array'],
+            'all_items' => ['type' => 'array'],
+            'filtered' => ['type' => 'array'],
+            'mapped' => ['type' => 'array'],
+            'flattened' => ['type' => 'array'],
+            'plucked' => ['type' => 'array'],
+            'op_minus' => ['type' => 'number'],
+            'op_mul' => ['type' => 'number'],
+            'op_div' => ['type' => 'number'],
+            'op_pow' => ['type' => 'number'],
+            'op_spaceship' => ['type' => 'integer'],
+            'op_bit_and' => ['type' => 'integer'],
+            'op_bit_or' => ['type' => 'integer'],
+            'op_bit_xor' => ['type' => 'integer'],
+            'op_shift_left' => ['type' => 'integer'],
+            'op_shift_right' => ['type' => 'integer'],
+            'op_or' => ['type' => 'boolean'],
+            'op_and' => ['type' => 'boolean'],
+            'op_logic_xor' => ['type' => 'boolean'],
+            'op_gte' => ['type' => 'boolean'],
+            'op_lt' => ['type' => 'boolean'],
+            'op_lte' => ['type' => 'boolean'],
+            'op_eq' => ['type' => 'boolean'],
+            'op_neq' => ['type' => 'boolean'],
+            'op_identical' => ['type' => 'boolean'],
+            'op_not_identical' => ['type' => 'boolean'],
+        ];
+
+        $this->assertEquals($expected, $schema['properties']);
+    }
+
+    #[Test]
+    public function parseResolvesSelfAndStaticShapeReferences(): void
+    {
+        $schema = (new ResourceParser())->parse(SelfRefResource::class);
+
+        $ref = ['$ref' => '#/components/schemas/SelfRefResource'];
+        $this->assertSame(
+            [
+                'type' => 'object',
+                'properties' => ['id' => ['type' => 'integer'], 'parent' => $ref, 'next' => $ref],
+                'required' => ['id'],
+            ],
+            $schema,
+        );
     }
 
     private function removeDirectory(string $directory): void

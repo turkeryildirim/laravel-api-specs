@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Schema as SchemaFacade;
 use ReflectionClass;
 use stdClass;
 use Throwable;
+use Turker\LaravelApiSpecs\AST\ModelAttributeTypes;
 use Turker\LaravelApiSpecs\Report\DiscoveryReport;
 
 class ModelDiscovery
@@ -18,11 +19,15 @@ class ModelDiscovery
 
     private readonly ClassFileScanner $scanner;
 
+    private readonly ModelAttributeTypes $attributeTypes;
+
     public function __construct(
         private readonly DiscoveryReport $report,
         ?ClassFileScanner $scanner = null,
+        ?ModelAttributeTypes $attributeTypes = null,
     ) {
         $this->scanner = $scanner ?? new ClassFileScanner();
+        $this->attributeTypes = $attributeTypes ?? new ModelAttributeTypes();
     }
 
     /**
@@ -110,6 +115,7 @@ class ModelDiscovery
         $casts = $model->getCasts();
         $hidden = $model->getHidden();
         $visible = $model->getVisible();
+        $declared = $this->attributeTypes->forModel($model::class);
 
         /** @var list<string> $columns */
         $columns = rescue(
@@ -119,7 +125,11 @@ class ModelDiscovery
         );
 
         if ($columns === []) {
-            $columns = $this->inferColumnsFromFillable($model);
+            // Without a database connection, declared attributes stand in for the column listing.
+            $columns = array_values(array_unique([
+                ...$this->inferColumnsFromFillable($model),
+                ...array_keys($declared),
+            ]));
         }
 
         foreach ($columns as $column) {
@@ -131,7 +141,7 @@ class ModelDiscovery
                 continue;
             }
 
-            $properties[$column] = $this->mapColumnType($column, $casts);
+            $properties[$column] = $this->mapColumnType($column, $casts, $declared);
         }
 
         return $properties;
@@ -139,12 +149,20 @@ class ModelDiscovery
 
     /**
      * @param array<string, string> $casts
+     * @param array<string, array<string, mixed>|stdClass> $declared
      * @return array<string, mixed>
      */
-    private function mapColumnType(string $column, array $casts): array
+    private function mapColumnType(string $column, array $casts, array $declared): array
     {
         if (isset($casts[$column])) {
-            return $this->castToSchemaType($casts[$column]);
+            $cast = ModelAttributeTypes::castToSchema($casts[$column]);
+            if (!$cast instanceof stdClass) {
+                return $cast;
+            }
+        }
+
+        if (isset($declared[$column]) && is_array($declared[$column])) {
+            return $declared[$column];
         }
 
         $name = strtolower($column);
@@ -179,29 +197,6 @@ class ModelDiscovery
         }
 
         return ['type' => 'string'];
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function castToSchemaType(string $cast): array
-    {
-        $baseCast = explode(':', $cast)[0];
-
-        return match ($baseCast) {
-            'int', 'integer', 'timestamp' => ['type' => 'integer'],
-            'real', 'float', 'double' => ['type' => 'number', 'format' => $baseCast],
-            'decimal' => ['type' => 'number'],
-            'bool', 'boolean' => ['type' => 'boolean'],
-            'array' => ['type' => 'array', 'items' => new stdClass()],
-            'json', 'object', 'collection' => ['type' => 'object'],
-            'date' => ['type' => 'string', 'format' => 'date'],
-            'datetime',
-            'custom_datetime',
-            'immutable_datetime',
-            'immutable_custom_datetime' => ['type' => 'string', 'format' => 'date-time'],
-            default => ['type' => 'string'],
-        };
     }
 
     /**

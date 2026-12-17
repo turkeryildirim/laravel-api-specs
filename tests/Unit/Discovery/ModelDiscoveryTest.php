@@ -78,7 +78,7 @@ class ModelDiscoveryTest extends TestCase
         $this->assertSame(['type' => 'string', 'format' => 'date-time'], $props['custom_dt']);
         $this->assertSame(['type' => 'string', 'format' => 'date-time'], $props['immutable_dt']);
         $this->assertSame(['type' => 'string', 'format' => 'date-time'], $props['immutable_custom_dt']);
-        $this->assertSame(['type' => 'string'], $props['status']);
+        $this->assertSame(['type' => 'string', 'enum' => ['draft', 'published']], $props['status']);
         $this->assertSame(['type' => 'string'], $props['api_secret']);
         $this->assertSame(['type' => 'string', 'format' => 'date-time'], $props['created_at']);
         $this->assertSame(['type' => 'string', 'format' => 'date-time'], $props['updated_at']);
@@ -282,7 +282,7 @@ class ModelDiscoveryTest extends TestCase
     }
 
     #[Test]
-    public function itReturnsEmptyPropertiesForModelWithNoDiscoverableColumns(): void
+    public function itFallsBackToCastsWhenNoColumnsAreDiscoverable(): void
     {
         $report = new DiscoveryReport();
         $discovery = new ModelDiscovery($report);
@@ -291,13 +291,13 @@ class ModelDiscoveryTest extends TestCase
 
         $this->assertSame([
             'type' => 'object',
-            'properties' => [],
+            'properties' => ['id' => ['type' => 'integer']],
         ], $schema);
         $this->assertSame([
             [
                 'type' => 'success',
                 'category' => 'model',
-                'message' => 'EmptyModel schema generated (0 properties)',
+                'message' => 'EmptyModel schema generated (1 properties)',
             ],
         ], $report->getSuccesses());
     }

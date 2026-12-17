@@ -13,6 +13,7 @@
   - PHP `^8.2` with `ext-json`
   - `laravel/framework` `^11.0|^12.0|^13.0`
   - `nikic/php-parser` `^5.0` (AST parsing of `JsonResource` classes)
+  - `phpstan/phpdoc-parser` `^2.0` (parsing `@return array{...}` docblock shapes of `JsonResource` classes)
   - `symfony/yaml` `^7.0|^8.0` (YAML spec output)
 - **Development & Quality Tooling**:
   - `phpunit/phpunit` `^11.0|^12.0` + `orchestra/testbench` `^9.0|^10.0|^11.0` + `turkeryildirim/phpunit-json-coverage-report` `^1.0`
@@ -27,7 +28,7 @@
 |---|---|
 | [`config/api-spec.php`](../config/api-spec.php) | Default configuration (`auto_discovery`, `route_blocklist`, `openapi`, `asyncapi`, `postman`, `scan`, `middleware_map`). |
 | [`src/LaravelApiSpecsServiceProvider.php`](../src/LaravelApiSpecsServiceProvider.php) | Merges package config, registers Artisan commands, publishes `api-spec-config`, and registers `AboutCommand` metadata. |
-| [`src/AST/`](../src/AST) | Static AST analysis for Laravel `JsonResource` classes (`ResourceParser`). |
+| [`src/AST/`](../src/AST) | Static AST analysis: `ResourceParser`, `PhpDocShapeParser` and `ModelAttributeTypes` for Laravel `JsonResource` classes (PHPDoc shapes, `@mixin` models, casts), `ResponseMacroParser` for response macro calls. |
 | [`src/Attributes/`](../src/Attributes) | PHP attributes for explicit OpenAPI and AsyncAPI metadata (`AsyncApiChannel`, `ExcludeRoute`, `HeaderParameter`, `Operation`, `PathParameter`, `QueryParameter`, `RequestBody`, `Response`). |
 | [`src/Console/`](../src/Console) | Artisan spec generation commands (`spec:generate`, `spec:openapi`, `spec:asyncapi`, `spec:postman`). |
 | [`src/Contracts/`](../src/Contracts) | Package contracts (`SpecFormatterInterface`). Excluded from PHPUnit coverage instrumentation. |
@@ -38,7 +39,7 @@
 | [`src/Schema/AsyncApi/`](../src/Schema/AsyncApi) | AsyncAPI 3.1 document builder (`AsyncApiSpec`). |
 | [`src/Schema/Postman/`](../src/Schema/Postman) | Postman Collection v2.1 document builder (`PostmanCollection`). |
 | [`tests/TestCase.php`](../tests/TestCase.php) | Orchestra Testbench base class that loads `LaravelApiSpecsServiceProvider`. |
-| [`tests/Fixtures/`](../tests/Fixtures) | Reusable static test fixtures grouped by domain (`AST/`, `Discovery/`, `Engine/`, `Integration/`). |
+| [`tests/Fixtures/`](../tests/Fixtures) | Reusable static test fixtures grouped by domain (`AST/`, `Discovery/`, `Engine/`, `Integration/`, `Macro/`). |
 | [`tests/Integration/`](../tests/Integration) | End-to-end integration tests exercising full spec generation pipelines. |
 | [`tests/Unit/`](../tests/Unit) | Unit test suites mirroring the `src/` directory layout. |
 | [`scripts/smoke-test-external.sh`](../scripts/smoke-test-external.sh) | External-project smoke test runner for `about` and spec generation commands. |

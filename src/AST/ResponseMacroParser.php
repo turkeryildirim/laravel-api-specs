@@ -189,13 +189,44 @@ class ResponseMacroParser
         $args = $expr->args;
         $status = is_int($config['status'] ?? null) ? $config['status'] : null;
         if (is_int($config['status_argument'] ?? null)) {
-            $status = $this->literalInt($args[$config['status_argument']] ?? null);
+            $statusArg = $this->argument($args, $config['status_argument'], $config['status_parameter'] ?? null);
+            $status = $this->literalInt($statusArg);
         }
 
         $dataArgument = is_int($config['data_argument'] ?? null) ? $config['data_argument'] : null;
-        $data = $dataArgument === null ? ['kind' => 'none'] : $this->describe($args[$dataArgument] ?? null);
+        $dataArg = $dataArgument === null
+            ? null
+            : $this->argument($args, $dataArgument, $config['data_parameter'] ?? null);
+        $data = $dataArgument === null ? ['kind' => 'none'] : $this->describe($dataArg);
 
         return ['macro' => $name, 'status' => $status, 'data' => $data];
+    }
+
+    /**
+     * Positional argument at $index, else the named argument $parameter.
+     *
+     * @param array<int, Node\Arg|Node\VariadicPlaceholder|Node\ArgPlaceholder> $args
+     */
+    private function argument(
+        array $args,
+        int $index,
+        mixed $parameter,
+    ): Node\Arg|Node\VariadicPlaceholder|Node\ArgPlaceholder|null {
+        $positional = array_values(array_filter(
+            $args,
+            static fn (Node $arg): bool => !$arg instanceof Node\Arg || $arg->name === null,
+        ));
+        if (isset($positional[$index])) {
+            return $positional[$index];
+        }
+
+        foreach ($args as $arg) {
+            if ($arg instanceof Node\Arg && $arg->name !== null && $arg->name->toString() === $parameter) {
+                return $arg;
+            }
+        }
+
+        return null;
     }
 
     private function macroName(Node\Expr $expr): ?string
@@ -249,6 +280,17 @@ class ResponseMacroParser
      */
     private function describeExpr(Node\Expr $expr): array
     {
+        if ($expr instanceof Node\Expr\MethodCall) {
+            $base = $expr;
+            while ($base instanceof Node\Expr\MethodCall) {
+                $base = $base->var;
+            }
+
+            return $base instanceof Node\Expr\New_ || $base instanceof Node\Expr\StaticCall
+                ? $this->describeExpr($base)
+                : ['kind' => 'unknown'];
+        }
+
         if ($expr instanceof Node\Expr\ConstFetch && strtolower($expr->name->toString()) === 'null') {
             return ['kind' => 'none'];
         }

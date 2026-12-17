@@ -1,5 +1,18 @@
 # Changelog
 
+## [v2.0.0] - 2026-12-17
+
+- Merge pull request #6 from turkeryildirim/dev
+- docs: document expanded shape, expression and @mixin inference
+- feat: infer richer PHPDoc shapes, expression types and @mixin model attributes
+- docs: list phpdoc-parser as a runtime dependency in the agent index
+- test: cover the remaining happy paths of macro data inference
+- feat: type date-time fields and resolve grouped use imports in PHPDoc shapes
+- fix: match class-based middleware in shared response patterns
+- docs: document PHPDoc shapes, macro data inference and shared responses
+- feat: unwrap data chains, resolve resource collections, map named macro arguments and add shared responses
+- feat!: type resource fields from PHPDoc array shapes
+
 ## [v1.3.0] - 2026-12-16
 
 - Merge pull request #5 from turkeryildirim/dev
